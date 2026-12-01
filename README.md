@@ -5,7 +5,10 @@ a task board the PM updates through a CLI, today's schedule, a timer, daily note
 text and screenshots straight into the PM's terminal — with popups when the PM needs your permission or an answer.
 
 Built with SwiftUI, no Xcode project: `build.sh` compiles `Sources/*.swift` with `swiftc`.
-The UI text is Indonesian; this README is in English with a short Indonesian summary at the end.
+**Platform:** macOS 14+ only (SwiftUI/AppKit, EventKit). The `deskctl` CLI, the Claude Code skill and the hooks are plain
+Python/Markdown/JSON and also run on Linux; a cross-platform UI is not available yet.
+
+Note: the widget UI labels are currently in Indonesian.
 
 > **Screenshot:** _placeholder — add `docs/screenshot.png` and replace this line with_ `![DeskWidgets](docs/screenshot.png)`.
 
@@ -166,21 +169,6 @@ build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest backend "two\nlines"
 ```
 
 `--selftest` never opens windows. Other checks: `hook`, `messages`, `status`, `read`, `inputstate`, `osascripts <dir>`.
-
-## Ringkasan (Bahasa Indonesia)
-
-DeskWidgets adalah widget desktop macOS untuk bekerja bersama sesi PM Claude Code: daftar tugas (Audit) yang
-diperbarui PM lewat `deskctl`, jadwal hari ini dari Kalender, timer, catatan per hari, kotak Prompt untuk mengirim
-teks + gambar ke terminal PM, dan popup saat PM butuh izin/jawaban (tidak pernah menjawab otomatis).
-
-- **Syarat:** macOS 14+, Xcode Command Line Tools (`swiftc`, `python3`), dan salah satu: herdr, tmux, atau
-  Terminal.app/iTerm2.
-- **Instal:** `./install.sh` (build, pasang app, symlink `deskctl`, salin skill, config awal, tawaran hook).
-- **Konfigurasi:** `deskctl config show|set|set-backend|enable-widget|disable-widget|add-template|add-repo …`.
-  Config lama tetap jalan (backend herdr); `deskctl config migrate` menulis format baru dengan backup.
-- **Backend:** `herdr` dan `tmux` membaca layar PM; `terminal` tidak, jadi balasan PM lewat `deskctl reply` dan popup
-  izin lewat hook Claude Code (`deskctl hook`), hanya untuk sesi PM (`DESKWIDGETS_ROLE=pm` atau `pm.cwd`).
-- **Privasi:** semua data tetap di `~/Library/Application Support/DeskWidgets/`, tidak ada yang dikirim ke internet.
 
 ## License
 
