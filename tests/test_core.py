@@ -11,15 +11,16 @@ from deskwidgets import backends, core
 
 class DataDirPerOSTest(unittest.TestCase):
     def test_paths(self):
+        # Paths use the separator of the platform asked for, not of the OS running the test.
         home = "/home/u"
         self.assertEqual(core.data_dir("darwin", {}, home), "/home/u/Library/Application Support/DeskWidgets")
-        self.assertEqual(core.data_dir("linux", {}, home), os.path.join(home, ".local", "share", "deskwidgets"))
-        self.assertEqual(core.data_dir("linux", {"XDG_DATA_HOME": "/xdg"}, home), os.path.join("/xdg", "deskwidgets"))
+        self.assertEqual(core.data_dir("linux", {}, home), "/home/u/.local/share/deskwidgets")
+        self.assertEqual(core.data_dir("linux", {"XDG_DATA_HOME": "/xdg"}, home), "/xdg/deskwidgets")
         self.assertEqual(core.data_dir("win32", {"APPDATA": "C:\\Users\\u\\AppData\\Roaming"}, home),
-                         os.path.join("C:\\Users\\u\\AppData\\Roaming", "DeskWidgets"))
-        self.assertEqual(core.data_dir("win32", {}, home), os.path.join(home, "AppData", "Roaming", "DeskWidgets"))
+                         "C:\\Users\\u\\AppData\\Roaming\\DeskWidgets")
+        self.assertEqual(core.data_dir("win32", {}, "C:\\Users\\u"), "C:\\Users\\u\\AppData\\Roaming\\DeskWidgets")
         self.assertEqual(core.data_dir("linux", {"DESKWIDGETS_HOME": "/tmp/dw", "XDG_DATA_HOME": "/xdg"}, home), "/tmp/dw")
-        self.assertEqual(core.data_dir("freebsd13", {}, home), os.path.join(home, ".local", "share", "deskwidgets"))
+        self.assertEqual(core.data_dir("freebsd13", {}, home), "/home/u/.local/share/deskwidgets")
 
     def test_platform_monkeypatch(self):
         orig = sys.platform
@@ -196,8 +197,12 @@ class ServeProcessTest(DataDirTest):
         import time
         import urllib.request
         tok = os.path.join(self.home, "tok")
+        kw = {}
+        if os.name == "nt":
+            # Own process group so CTRL_BREAK_EVENT reaches only the server (handled as SIGBREAK).
+            kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         p = subprocess.Popen([sys.executable, DESKCTL, "serve", "--port", "0", "--token-file", tok],
-                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ))
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ), **kw)
         try:
             line = p.stdout.readline().decode().strip()
             self.assertRegex(line, r"^DESKWIDGETS_READY http://127\.0\.0\.1:\d+$")
@@ -206,10 +211,7 @@ class ServeProcessTest(DataDirTest):
                 self.assertTrue(json.loads(r.read().decode())["ok"])
             self.assertTrue(open(tok).read().strip())
         finally:
-            if os.name == "nt":
-                p.terminate()
-            else:
-                p.send_signal(signal.SIGTERM)
+            p.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGTERM)
             t0 = time.time()
             rc = p.wait(timeout=10)
         self.assertEqual(rc, 0)

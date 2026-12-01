@@ -20,6 +20,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.9", "3.12"]
+        # setup-python has no 3.9 build for the newest Ubuntu image; test 3.9 on 22.04 instead.
+        exclude:
+          - os: ubuntu-latest
+            python: "3.9"
+        include:
+          - os: ubuntu-22.04
+            python: "3.9"
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -41,6 +48,7 @@ jobs:
         run: |
           if head -n1 deskctl | grep -q python; then
             python deskctl config show
+            python deskctl audit init examples/audit-example.json
             python deskctl audit add "CI" "smoke test" Rendah 5
             python deskctl audit list
           else
@@ -73,6 +81,13 @@ jobs:
           workspaces: desktop/src-tauri -> target
       - name: cargo check
         run: cargo check --manifest-path desktop/src-tauri/Cargo.toml --all-targets
+      - name: Upload Cargo.lock
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: cargo-lock
+          path: desktop/src-tauri/Cargo.lock
+          if-no-files-found: ignore
 
   macos-native:
     name: Native macOS app (build.sh)

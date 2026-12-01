@@ -164,12 +164,15 @@ class EndpointTest(ServerTest):
         self.assertEqual((n["text"], n["readOnly"]), ("", False))
         st, n, _ = self.request("PUT", "/api/notes", {"date": n["date"], "text": "hello\n", "baseline": ""})
         self.assertEqual(st, 200)
-        # another writer appends meanwhile (e.g. deskctl note); the web edit keeps that line
+        # another writer appends meanwhile (e.g. deskctl note, or an editor that writes CRLF);
+        # the web edit keeps that line and the file stays "\n"-only
         p = os.path.join(self.home, "notes", n["date"] + ".txt")
-        with open(p, "a", encoding="utf-8") as f:
-            f.write("10:00 from cli\n")
+        with open(p, "a", encoding="utf-8", newline="") as f:
+            f.write("10:00 from cli\r\n")
         st, n2, _ = self.request("PUT", "/api/notes", {"date": n["date"], "text": "hello world\n", "baseline": "hello\n"})
         self.assertEqual(n2["text"], "hello world\n10:00 from cli\n")
+        with open(p, encoding="utf-8", newline="") as f:
+            self.assertEqual(f.read(), "hello world\n10:00 from cli\n")
         st, d, _ = self.request("GET", "/api/notes/dates")
         self.assertIn(n["date"], d["dates"])
         st, old, _ = self.request("GET", "/api/notes?date=2020-01-01")

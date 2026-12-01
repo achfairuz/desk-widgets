@@ -11,7 +11,9 @@ Errors raise DeskError; the CLI prints "deskctl: <message>" and exits with its c
 import contextlib
 import datetime
 import json
+import ntpath
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -82,13 +84,15 @@ def default_data_dir(plat=None, env=None, home=None):
     env = os.environ if env is None else env
     home = home or os.path.expanduser("~")
     p = platform_name(plat)
+    # Join with the separator of the target platform (not the host), so the result is the same
+    # whichever OS computes it; on the host itself this is identical to os.path.join.
     if p == "darwin":
-        return os.path.join(home, "Library", "Application Support", "DeskWidgets")
+        return posixpath.join(home, "Library", "Application Support", "DeskWidgets")
     if p == "windows":
-        base = env.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
-        return os.path.join(base, "DeskWidgets")
-    base = env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
-    return os.path.join(base, "deskwidgets")
+        base = env.get("APPDATA") or ntpath.join(home, "AppData", "Roaming")
+        return ntpath.join(base, "DeskWidgets")
+    base = env.get("XDG_DATA_HOME") or posixpath.join(home, ".local", "share")
+    return posixpath.join(base, "deskwidgets")
 
 
 def data_dir(plat=None, env=None, home=None):
@@ -249,6 +253,12 @@ def load_or(p, default):
         return load(p)
     except (OSError, ValueError):
         return default
+
+
+def read_note(p):
+    """Note text with line endings normalised to "\\n" (other editors may write CRLF on Windows)."""
+    t = read_text(p)
+    return None if t is None else t.replace("\r\n", "\n")
 
 
 def read_text(p):
@@ -1121,9 +1131,9 @@ def notes_migrate():
         return
     p = notes_file(today_str())
     if os.path.exists(legacy):
-        lo = read_text(legacy) or ""
+        lo = read_note(legacy) or ""
         if lo:
-            cur = read_text(p) or ""
+            cur = read_note(p) or ""
             merged = lo + (("" if lo.endswith("\n") else "\n") + cur if cur else "")
             write_text_atomic(p, merged)
             os.replace(legacy, os.path.join(base, "notes.txt.migrated"))
@@ -1136,7 +1146,7 @@ def note_append(text):
         notes_migrate()
         now = datetime.datetime.now()
         p = notes_file(now.strftime("%Y-%m-%d"))
-        old = read_text(p) or ""
+        old = read_note(p) or ""
         line = now.strftime("%H:%M") + " " + text
         sep = "" if (old == "" or old.endswith("\n")) else "\n"
         write_text_atomic(p, old + sep + line + "\n")
@@ -1148,7 +1158,7 @@ def notes_get(day=None):
     day = day or today_str()
     notes_migrate()
     p = notes_file(day)
-    text = read_text(p)
+    text = read_note(p)
     try:
         mtime = os.path.getmtime(p)
     except OSError:
@@ -1182,8 +1192,8 @@ def notes_save(day, text, baseline=None):
     with locked():
         notes_migrate()
         p = notes_file(day)
-        disk = read_text(p) or ""
-        merged = text
+        disk = read_note(p) or ""
+        merged = text.replace("\r\n", "\n")
         conflict = None
         if baseline is not None and disk != baseline:
             if disk.startswith(baseline):

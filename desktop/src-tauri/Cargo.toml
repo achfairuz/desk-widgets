@@ -8,10 +8,6 @@ repository = "https://github.com/achfairuz/desk-widgets"
 edition = "2021"
 rust-version = "1.77.2"
 
-[lib]
-name = "deskwidgets_desktop_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
-
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
