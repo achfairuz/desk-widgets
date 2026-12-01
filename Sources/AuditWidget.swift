@@ -640,7 +640,8 @@ struct AuditWidget: View {
         let selected = store.selectedId == it.id
         return HStack(alignment: .top, spacing: 6) {
             Text(it.id).font(Theme.font(11, .bold)).foregroundStyle(p.ink).frame(width: Col.num, alignment: .leading)
-            Text(it.area).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft).lineLimit(2)
+            Text(it.area).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft)
+                .lineLimit(it.area.contains(" ") ? 2 : 1).minimumScaleFactor(0.6)
                 .frame(width: Col.area, alignment: .leading)
             VStack(alignment: .leading, spacing: 1) {
                 Text(it.task).font(Theme.font(11, .medium)).foregroundStyle(p.ink).lineLimit(3)
@@ -825,7 +826,8 @@ extension AuditWidget {
             Text(it.id).font(Comic.title(14))
                 .foregroundStyle(it.isRevision ? RevisiColor.comic : it.isRunning ? Comic.red : Comic.ink)
                 .frame(width: 24, alignment: .leading)
-            Text(it.area.uppercased()).font(Comic.bold(11)).foregroundStyle(Comic.ink).lineLimit(2)
+            Text(it.area.uppercased()).font(Comic.bold(11)).foregroundStyle(Comic.ink)
+                .lineLimit(it.area.contains(" ") ? 2 : 1).minimumScaleFactor(0.6)
                 .frame(width: 54, alignment: .leading)
             VStack(alignment: .leading, spacing: 0) {
                 Text(it.task).font(Comic.hand(11)).foregroundStyle(Comic.ink).lineLimit(3)
@@ -847,7 +849,7 @@ extension AuditWidget {
                 .frame(width: 50, alignment: .leading)
             Text(AuditStore.duration(it.estimateMin)).font(Comic.bold(12)).foregroundStyle(Comic.ink)
                 .frame(width: 30, alignment: .trailing)
-            PRChips(pr: it.pr).frame(width: 58, alignment: .leading)
+            PRChips(pr: it.pr).frame(width: 58, alignment: .leading).clipped()
             AuditStatusChip(item: it).frame(width: 64)
         }
         .padding(.horizontal, 6).padding(.vertical, 4)

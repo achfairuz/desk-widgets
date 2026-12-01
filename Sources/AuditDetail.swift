@@ -727,7 +727,7 @@ struct PRLink: View {
                 .font(p.isComic ? Comic.title(10.5) : Theme.font(9.5, .bold))
                 .underline(hover)
                 .foregroundStyle(p.isComic ? Comic.ink : (p.isAnime ? Color(hex: 0x9CC4FF) : Color(hex: 0x3D6FD6)))
-                .lineLimit(1).fixedSize()
+                .lineLimit(1).truncationMode(.middle).minimumScaleFactor(0.75)
                 .padding(.horizontal, 4).padding(.vertical, 1)
                 .background {
                     if p.isComic { Rectangle().fill(Comic.cyan.opacity(hover ? 0.8 : 0.45)).overlay(Rectangle().strokeBorder(Comic.ink, lineWidth: 1.2)) }

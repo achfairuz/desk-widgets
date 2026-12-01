@@ -302,7 +302,11 @@ enum RepoConfig {
     }
 
     /// Label pendek repo; tak dikenal → nama repo apa adanya.
-    static func label(_ repo: String) -> String { current.repo(repo)?.label ?? repo }
+    static func label(_ repo: String) -> String {
+        if let r = current.repo(repo) { return r.label }
+        // "owner/name" not in config: show the repo name only, the owner is in the link.
+        return repo.split(separator: "/").last.map(String.init) ?? repo
+    }
 
     /// URL PR GitHub: owner dari config repo (multi-org), lalu "owner/nama" eksplisit, lalu `org` default.
     static func prURL(repo: String, number: String) -> URL? {
