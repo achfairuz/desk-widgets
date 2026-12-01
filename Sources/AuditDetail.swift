@@ -6,7 +6,8 @@ import AppKit
 // Dibuka dari baris Audit UI atau acara [Audit]/[Review]/[Revisi] di Jadwal. Ditampilkan di NSPanel
 // borderless terpisah (bukan popover SwiftUI) supaya andal untuk jendela widget di level desktop dan
 // bisa keluar dari batas kartu Jadwal yang pendek. Tutup: klik di luar (panel kehilangan key), Esc, atau ✕.
-// Hanya baca: status tetap diatur PM lewat deskctl.
+// Hanya baca: status tetap diatur PM lewat deskctl. Tombol aksi (Lanjutkan, Tandai menunggu PR) hanya mengisi
+// kotak Prompt Audit untuk PM, tidak mengirim dan tidak menulis audit.json.
 
 /// Panel tanpa bingkai yang menutup diri saat kehilangan fokus atau Esc ditekan.
 final class AuditDetailPanel: NSPanel {
@@ -173,11 +174,18 @@ final class AuditDetail {
 
     /// Pilih tugas di widget Prompt Audit, isi "Status?" kalau kotak masih kosong, lalu fokuskan editor.
     /// Tidak pernah mengirim apa pun ke PM.
-    func askPM(_ it: AuditItem) {
+    /// Teks isian tombol aksi di popup detail (dikirim ke PM hanya kalau pengguna menekan Kirim).
+    static let resumeText = "Lanjutkan tugas ini (resume dari hold)."
+    static let waitPRText = "Kode sudah selesai, tandai menunggu PR (PR belum dibuka)."
+    private static let presets = ["Status?", resumeText, waitPRText]
+
+    /// `text`: isian untuk kotak Prompt; menimpa hanya kotak kosong atau isian bawaan sebelumnya (draf pengguna aman).
+    func askPM(_ it: AuditItem, text: String = "Status?") {
         guard let pr = prompt else { return }
         if !pr.sending {
             pr.selectedItem = it.id
-            if pr.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { pr.text = "Status?" }
+            let cur = pr.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if cur.isEmpty || Self.presets.contains(cur) { pr.text = text }
         }
         close()
         guard let w = pr.window, w.isVisible else { return }
@@ -206,8 +214,11 @@ struct AuditTimelineEntry: Identifiable {
     var label: String {
         switch kind {
         case "mulai": return "Mulai"
+        case "menunggu-pr": return "Menunggu PR"
         case "review": return "Review"
         case "revisi": return "Revisi"
+        case "hold": return "Hold"
+        case "lanjut": return "Lanjut"
         case "selesai": return "Selesai"
         case "batal": return "Batal"
         default: return kind.capitalized
@@ -216,6 +227,9 @@ struct AuditTimelineEntry: Identifiable {
     var icon: String {
         switch kind {
         case "mulai": return "play.fill"
+        case "menunggu-pr": return "arrow.up.doc.fill"
+        case "hold": return "pause.fill"
+        case "lanjut": return "playpause.fill"
         case "review": return "eye.fill"
         case "revisi": return "arrow.triangle.2.circlepath"
         case "selesai": return "checkmark"
@@ -308,6 +322,49 @@ struct AuditDetailCard: View {
 
     var prs: [String] { AuditDetail.prNumbers(item?.pr) }
 
+    /// Aksi status di popup: Lanjutkan (hold), Tandai menunggu PR (sedang digarap), Buka PR (kalau ada PR).
+    enum StatusAction: Hashable {
+        case resume, waitPR, openPR
+        var title: String {
+            switch self { case .resume: return "Lanjutkan"; case .waitPR: return "Tandai menunggu PR"; case .openPR: return "Buka PR" }
+        }
+        var icon: String {
+            switch self { case .resume: return "play.fill"; case .waitPR: return "arrow.up.doc.fill"; case .openPR: return "arrow.up.right.square" }
+        }
+        var needsPrompt: Bool { self != .openPR }
+        func tint(_ p: Palette) -> Color {
+            switch self {
+            case .resume: return p.isComic ? Comic.yellow : StatusColor.hold
+            case .waitPR: return p.isComic ? StatusColor.waitPRComic : StatusColor.waitPR
+            case .openPR: return p.isComic ? Comic.blue : Color(hex: 0x8AB4FF)
+            }
+        }
+        func help(_ it: AuditItem, _ promptAvailable: Bool) -> String {
+            if needsPrompt && !promptAvailable { return "Widget Prompt Audit sedang disembunyikan" }
+            switch self {
+            case .resume: return "Isi Prompt Audit untuk PM: lanjutkan #\(it.id) (deskctl audit resume), tidak mengirim"
+            case .waitPR: return "Isi Prompt Audit untuk PM: tandai #\(it.id) menunggu PR (deskctl audit waitpr), tidak mengirim"
+            case .openPR: return "Buka PR di browser"
+            }
+        }
+    }
+
+    func statusActions(_ it: AuditItem) -> [StatusAction] {
+        var out: [StatusAction] = []
+        if it.isHold { out.append(.resume) }
+        if it.isRunning || (it.isHold && ["berjalan", "revisi"].contains(it.holdFrom ?? "berjalan")) { out.append(.waitPR) }
+        if !prs.isEmpty { out.append(.openPR) }
+        return out
+    }
+
+    func run(_ a: StatusAction, _ it: AuditItem) {
+        switch a {
+        case .resume: AuditDetail.shared.askPM(it, text: AuditDetail.resumeText)
+        case .waitPR: AuditDetail.shared.askPM(it, text: AuditDetail.waitPRText)
+        case .openPR: if let n = prs.first { AuditDetail.shared.openPR(n) }
+        }
+    }
+
     // MARK: Klasik (Pastel / Anime)
 
     func classicCard(_ it: AuditItem) -> some View {
@@ -353,6 +410,13 @@ struct AuditDetailCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if it.isHold {
+                classicSection("Hold" + (it.holdSince.map { " · sejak " + timeStr($0) } ?? "")
+                               + (it.holdFrom.map { " · dari " + StatusColor.label($0).lowercased() } ?? "")) {
+                    Text(it.holdNote ?? "Tanpa alasan").font(Theme.font(12)).foregroundStyle(p.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if let n = it.note { classicSection("Catatan") { Text(n).font(Theme.font(12)).foregroundStyle(p.ink).fixedSize(horizontal: false, vertical: true) } }
             if it.isRevision, let n = it.revisionNote {
                 classicSection("Revisi terakhir") { Text(n).font(Theme.font(12)).foregroundStyle(p.ink).fixedSize(horizontal: false, vertical: true) }
@@ -372,6 +436,18 @@ struct AuditDetailCard: View {
                                 .pointingHand()
                             }
                         }
+                    }
+                }
+            }
+            if !statusActions(it).isEmpty {
+                FlowRow(spacing: 6) {
+                    ForEach(statusActions(it), id: \.self) { a in
+                        Button(action: { run(a, it) }) { Label(a.title, systemImage: a.icon) }
+                            .buttonStyle(PillButtonStyle(fill: a.tint(p).opacity(p.isAnime ? 0.45 : 0.32)))
+                            .disabled(a.needsPrompt && !promptAvailable)
+                            .opacity(a.needsPrompt && !promptAvailable ? 0.5 : 1)
+                            .help(a.help(it, promptAvailable))
+                            .pointingHand()
                     }
                 }
             }
@@ -462,6 +538,9 @@ struct AuditDetailCard: View {
         case "mulai": return p.isComic ? Comic.red : p.accent
         case "review": return p.isComic ? Comic.blue : Color(hex: 0x6F9BFF)
         case "revisi": return p.isComic ? RevisiColor.comic : RevisiColor.classic
+        case "menunggu-pr": return p.isComic ? StatusColor.waitPRComic : StatusColor.waitPR
+        case "hold": return Color(hex: 0xB8895A)
+        case "lanjut": return p.isComic ? Comic.red : p.accent
         case "selesai": return TimelineWidget.doneGreen
         case "batal": return TimelineWidget.cancelGrey
         default: return p.line
@@ -529,6 +608,13 @@ struct AuditDetailCard: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
+            if it.isHold {
+                comicSection("HOLD" + (it.holdSince.map { " · SEJAK " + timeStr($0) } ?? "")
+                             + (it.holdFrom.map { " · DARI " + StatusColor.label($0).uppercased() } ?? "")) {
+                    Text(it.holdNote ?? "Tanpa alasan").font(Comic.hand(12)).foregroundStyle(Comic.ink)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
             if let n = it.note { comicSection("CATATAN") { Text(n).font(Comic.hand(12)).foregroundStyle(Comic.ink).fixedSize(horizontal: false, vertical: true) } }
             if it.isRevision, let n = it.revisionNote {
                 comicSection("REVISI TERAKHIR") { Text(n).font(Comic.hand(12)).foregroundStyle(Comic.ink).fixedSize(horizontal: false, vertical: true) }
@@ -549,6 +635,21 @@ struct AuditDetailCard: View {
                         .padding(.bottom, 3)
                     }
                 }
+            }
+            if !statusActions(it).isEmpty {
+                FlowRow(spacing: 8) {
+                    ForEach(statusActions(it), id: \.self) { a in
+                        let on = !a.needsPrompt || promptAvailable
+                        Button(action: { run(a, it) }) { Text(a.title.uppercased() + (a == .openPR ? " ↗" : "!")) }
+                            .buttonStyle(StickerButtonStyle(fill: on ? a.tint(p) : .white,
+                                                            text: on ? (a == .resume ? Comic.ink : .white) : Comic.ink.opacity(0.4),
+                                                            size: 13, tilt: a == .resume ? -1.5 : 1.5))
+                            .disabled(!on)
+                            .help(a.help(it, promptAvailable))
+                            .pointingHand()
+                    }
+                }
+                .padding(.bottom, 3)
             }
             HStack(spacing: 10) {
                 Button(action: { AuditDetail.shared.askPM(it) }) { Text("TANYA PM!") }

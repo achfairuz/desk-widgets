@@ -1,16 +1,28 @@
 // Audit widget: task list with filters, add form and a detail modal with status actions.
-import { h, replace } from "./dom.js";
+import { h, replace, safeUrl } from "./dom.js";
 import { t, tv, fmtDateTime } from "./i18n.js";
 import { api } from "./api.js";
 import { card, empty, statusBadge, prioBadge, prChips, field, button, modal, promptForm } from "./ui.js";
 
+const KNOWN = ["belum", "berjalan", "menunggu-pr", "review", "revisi", "hold", "selesai", "dibatalkan"];
+const statusOf = (it) => (KNOWN.includes(it.status) ? it.status : "belum");
+
+// `optional`: chip only shows when it has items (or is selected).
 const FILTERS = [
   { id: "all", match: () => true },
-  { id: "active", match: (it) => ["berjalan", "review", "revisi"].includes(it.status) },
-  { id: "todo", match: (it) => (it.status || "belum") === "belum" },
+  { id: "active", match: (it) => ["berjalan", "menunggu-pr", "review", "revisi"].includes(statusOf(it)) },
+  { id: "waitpr", match: (it) => statusOf(it) === "menunggu-pr", optional: true },
+  { id: "hold", match: (it) => statusOf(it) === "hold", optional: true },
+  { id: "todo", match: (it) => statusOf(it) === "belum" },
   { id: "done", match: (it) => it.status === "selesai" },
   { id: "cancelled", match: (it) => it.status === "dibatalkan" },
 ];
+
+// List order: in progress, awaiting PR, review, on hold, to do, done, cancelled (then file order).
+const RANK = { berjalan: 0, revisi: 0, "menunggu-pr": 1, review: 2, hold: 3, belum: 4, selesai: 5, dibatalkan: 6 };
+function sortByStatus(items) {
+  return items.map((it, i) => [it, i]).sort((a, b) => RANK[statusOf(a[0])] - RANK[statusOf(b[0])] || a[1] - b[1]).map((x) => x[0]);
+}
 
 const FILTER_KEY = "deskwidgets.auditFilter";
 
@@ -52,7 +64,7 @@ export function createAudit(ctx) {
   function renderFilters(items) {
     replace(
       filterBar,
-      FILTERS.map((f) => {
+      FILTERS.filter((f) => !f.optional || filter === f.id || items.some(f.match)).map((f) => {
         const n = items.filter(f.match).length;
         return button([t("filter." + f.id), h("span.count", String(n))], () => {
           filter = f.id;
@@ -70,7 +82,7 @@ export function createAudit(ctx) {
   function row(it) {
     const id = String(it.id);
     return h(
-      `li.task.status-row-${String(it.status || "belum").replace(/[^a-z]/g, "")}`,
+      `li.task.status-row-${statusOf(it).replace(/[^a-z]/g, "")}`,
       button(
         [
           h("span.task-id", "#" + id),
@@ -80,7 +92,7 @@ export function createAudit(ctx) {
         "task-open",
         { "aria-label": t("audit.open", { id, task: it.task || "" }) }
       ),
-      h("span.task-side", prioBadge(it.priority), statusBadge(it.status), revisions(it), prChips(it.prs))
+      h("span.task-side", prioBadge(it.priority), statusBadge(statusOf(it)), revisions(it), prChips(it.prs))
     );
   }
 
@@ -119,8 +131,8 @@ export function createAudit(ctx) {
 
   async function doAction(id, action, body) {
     try {
-      await api("POST", `/audit/${encodeURIComponent(id)}/${action}`, body || {});
-      const st = { start: "berjalan", review: "review", revise: "revisi", done: "selesai", cancel: "dibatalkan" }[action];
+      const r = await api("POST", `/audit/${encodeURIComponent(id)}/${action}`, body || {});
+      const st = (r && r.item && r.item.status) || { start: "berjalan", review: "review", revise: "revisi", done: "selesai", cancel: "dibatalkan", waitpr: "menunggu-pr", hold: "hold" }[action];
       if (st) ctx.toast(t("act.updated", { id, status: tv("status", st) }), "", "ok", 3000);
       await ctx.refresh();
     } catch (e) {
@@ -145,6 +157,15 @@ export function createAudit(ctx) {
       const v = await promptForm(t("act.done") + " #" + id, [{ name: "pr", label: t("act.prOptional") }], t("act.done"));
       return v && doAction(id, "done", { pr: v.pr });
     }
+    if (action === "waitpr") {
+      const v = await promptForm(t("act.waitpr") + " #" + id, [{ name: "note", label: t("act.noteOptional"), multiline: true }], t("act.waitpr"));
+      return v && doAction(id, "waitpr", { note: v.note });
+    }
+    if (action === "hold") {
+      const v = await promptForm(t("act.hold") + " #" + id, [{ name: "reason", label: t("act.holdReason"), multiline: true }], t("act.hold"));
+      return v && doAction(id, "hold", { reason: v.reason });
+    }
+    if (action === "resume") return doAction(id, "resume");
     if (action === "cancel") {
       const v = await promptForm(t("act.cancel") + " #" + id, [{ name: "reason", label: t("act.reason"), required: true, multiline: true }], t("act.cancel"));
       return v && doAction(id, "cancel", { reason: v.reason });
@@ -153,11 +174,14 @@ export function createAudit(ctx) {
   }
 
   function actionsFor(it) {
-    const s = it.status || "belum";
+    const s = statusOf(it);
     const acts = [];
-    if (s !== "berjalan" && s !== "selesai" && s !== "dibatalkan") acts.push("start");
-    if (s === "berjalan" || s === "revisi") acts.push("review");
+    if (s === "hold") acts.push("resume");
+    if (s !== "berjalan" && s !== "selesai" && s !== "dibatalkan" && s !== "hold") acts.push("start");
+    if (s === "berjalan" || s === "revisi" || (s === "hold" && ["berjalan", "revisi"].includes(it.holdFrom || "berjalan"))) acts.push("waitpr");
+    if (s === "berjalan" || s === "revisi" || s === "menunggu-pr") acts.push("review");
     if (s === "review" || s === "selesai") acts.push("revise");
+    if (s !== "selesai" && s !== "dibatalkan" && s !== "hold") acts.push("hold");
     if (s !== "selesai" && s !== "dibatalkan") acts.push("done");
     if (s !== "selesai" && s !== "dibatalkan") acts.push("cancel");
     if (s === "dibatalkan") acts.push("start");
@@ -179,7 +203,11 @@ export function createAudit(ctx) {
       if (v === null || v === undefined || v === "") return;
       dl.append(h("dt", k), h("dd", v));
     };
-    fact(t("audit.status"), statusBadge(it.status));
+    fact(t("audit.status"), statusBadge(statusOf(it)));
+    if (statusOf(it) === "hold") {
+      fact(t("audit.holdReason"), it.holdReason || t("audit.noReason"));
+      fact(t("audit.holdSince"), [it.heldAt ? fmtDateTime(it.heldAt) : "", it.holdFrom ? t("audit.holdFrom", { status: tv("status", it.holdFrom) }) : ""].filter(Boolean).join(" · "));
+    }
     fact(t("audit.area"), it.area);
     fact(t("audit.priority"), prioBadge(it.priority));
     fact(t("audit.estimate"), minutes(it.estimateMin));
@@ -204,7 +232,10 @@ export function createAudit(ctx) {
         : h("p.muted", t("audit.noHistory")),
       h(
         "div.detail-actions",
-        acts.map((a) => button(t("act." + (a === "cancel" ? "cancel" : a)), () => runAction(String(it.id), a), a === "cancel" ? "btn danger-ghost" : a === "done" ? "btn primary" : "btn")),
+        acts.map((a) => button(t("act." + a), () => runAction(String(it.id), a), a === "cancel" ? "btn danger-ghost" : a === "done" || a === "resume" ? "btn primary" : "btn")),
+        Array.isArray(it.prs) && it.prs[0] && safeUrl(it.prs[0].url)
+          ? h("a.btn", { href: safeUrl(it.prs[0].url), target: "_blank", rel: "noopener noreferrer" }, t("act.openPr"))
+          : null,
         button(t("act.askPm"), () => {
           detail.m.close();
           ctx.askPm(String(it.id));
@@ -236,7 +267,7 @@ export function createAudit(ctx) {
     progress.textContent = t("audit.progress", { done, total });
     renderFilters(items);
     const f = FILTERS.find((x) => x.id === filter) || FILTERS[0];
-    const shown = items.filter(f.match);
+    const shown = sortByStatus(items.filter(f.match));
     replace(list, shown.length ? shown.map(row) : h("li", empty(t("audit.none"))));
     if (!addArea.firstChild) addArea.appendChild(addForm());
     renderDetail();

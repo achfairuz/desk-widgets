@@ -168,6 +168,12 @@ class EndpointTest(ServerTest):
         self.assertEqual(obj["item"]["pr"], "site#7")
         st, obj, _ = self.request("POST", "/api/audit/3/revise", {"note": "copy", "minutes": 10})
         self.assertEqual((obj["item"]["status"], obj["item"]["revisions"]), ("revisi", 1))
+        st, obj, _ = self.request("POST", "/api/audit/3/hold", {"reason": "prioritas lain"})
+        self.assertEqual((obj["item"]["status"], obj["item"]["holdFrom"]), ("hold", "revisi"))
+        st, obj, _ = self.request("POST", "/api/audit/3/resume", {})
+        self.assertEqual(obj["item"]["status"], "revisi")
+        st, obj, _ = self.request("POST", "/api/audit/3/waitpr", {"note": "siap PR"})
+        self.assertEqual(obj["item"]["status"], "menunggu-pr")
         st, obj, _ = self.request("POST", "/api/audit/3/done", {})
         self.assertEqual(obj["item"]["status"], "selesai")
         st, obj, _ = self.request("POST", "/api/audit/1/cancel", {"reason": "dropped"})
@@ -181,7 +187,7 @@ class EndpointTest(ServerTest):
         st, obj, _ = self.request("POST", "/api/audit", {"area": "x", "task": "y", "priority": "Urgent", "estimate": "5"})
         self.assertEqual(st, 400)
         kinds = [h["kind"] for h in [i for i in self.read_json("audit.json")["items"] if i["id"] == "3"][0]["history"]]
-        self.assertEqual(kinds, ["mulai", "review", "revisi", "selesai"])
+        self.assertEqual(kinds, ["mulai", "review", "revisi", "hold", "lanjut", "menunggu-pr", "selesai"])
         keys = [e["key"] for e in self.read_json("schedule.json")["events"]]
         self.assertIn("audit-3", keys)
         self.assertIn("review-3-1", keys)

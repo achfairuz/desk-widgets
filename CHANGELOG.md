@@ -2,6 +2,34 @@
 
 ## Unreleased
 
+### Task statuses "Menunggu PR" and "Hold"
+
+- New status `menunggu-pr` (code finished, PR not opened yet; `review` still means the PR is open):
+  `deskctl audit waitpr <id> [note]` resets the timer and ends the open calendar block. `audit review` works from it.
+- New status `hold` (paused, not cancelled): `deskctl audit hold <id> [reason]` keeps the previous status and the
+  reason (`holdFrom`, `holdReason`, `heldAt`, history `hold`), pauses the task's timer (remaining time saved) and ends
+  today's calendar block without creating a new one. `deskctl audit resume <id>` goes back to the previous status
+  (default `berjalan`); for berjalan/revisi the timer continues from the remaining time and a new calendar block opens
+  (`calKey`), which later status changes end. History entry `lanjut` with `to`.
+- `done`/`review`/`cancel` after hold or awaiting PR no longer reset a timer that now belongs to another task, and
+  `done` no longer ends a calendar block that already ended. `audit resync` also ends blocks at the first
+  `menunggu-pr`/`hold`.
+- Web UI and macOS app: badges in all themes (indigo "Menunggu PR" / "Awaiting PR", pale amber "Hold" / "On hold" with
+  a pause icon), filter chips with counts (shown when there are such tasks), on-hold rows dimmed with their reason,
+  list sorted by status (in progress, awaiting PR, review, on hold, to do, done, cancelled). Detail popup shows the
+  hold reason and actions: Resume, Mark awaiting PR, Open PR (web: runs the command; macOS: fills the Prompt box for
+  the PM, nothing is sent). Both stay unfinished, so they carry over to the next day; past days derive them from
+  history. Server API: `POST /api/audit/<id>/waitpr|hold|resume`.
+- `DeskWidgets --render-screenshots <folder> --detail <id>` also renders the detail popup of that task.
+
+### Automatic notes log
+
+- Every task status change made through `deskctl` or the web UI (add, start, waitpr, review with PR, revise with note,
+  hold with reason, resume, done with PR, cancel with reason) and every `deskctl notify` (title) adds a line to today's
+  notes, e.g. `14:05 #42 → Review · app#817 — <task, max 60 chars>`. An identical line in a row is skipped. Written
+  append-only under the same lock as `deskctl note`, so open editors in the app/web keep it (baseline merge).
+  Turn off with `deskctl config set notes.autoLog false` (default on).
+
 ### Themes in the web UI and desktop app
 
 - Pastel, Anime and Comic themes in the web UI and the desktop app (Windows, Linux, macOS), ported from the native

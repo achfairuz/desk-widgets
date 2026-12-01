@@ -17,6 +17,8 @@ USAGE = """Pakai:
                                           sekarang); prioritas Tinggi|Sedang|Rendah, estimasi menit
                                           (90, 90m, 2j, 1j30)
   deskctl audit start <id>                status berjalan + timer + acara kalender
+  deskctl audit waitpr <id> [catatan]     status menunggu-pr: kode selesai tapi PR BELUM dibuka (beda dengan
+                                          review = PR sudah terbuka); timer di-reset, acara kalender diakhiri
   deskctl audit review <id> [pr]          status review (PR menunggu review/merge), timer di-reset,
                                           penanda 15 mnt di kalender "Audit UI · Review"
   deskctl audit revise <id> "<catatan>" [menit]
@@ -26,6 +28,11 @@ USAGE = """Pakai:
   deskctl audit cancel <id> "<alasan>"    status dibatalkan (cancelledAt, history "batal"); timer di-reset
                                           kalau tugas itu yang berjalan; acara kalender audit-/revisi-
                                           diakhiri sekarang; PR tetap seperti apa adanya
+  deskctl audit hold <id> [alasan]        status hold (dijeda sementara, bukan batal): status sebelumnya +
+                                          alasan disimpan (holdFrom/holdReason, history "hold"), timer tugas
+                                          itu dijeda, acara kalender hari ini diakhiri
+  deskctl audit resume <id>               kembali ke status sebelum hold (default berjalan); berjalan/revisi:
+                                          timer lanjut dari sisa waktu + acara kalender baru
   deskctl audit set <id> <field> <value>  ubah satu field (estimateMin angka; "" = hapus)
   deskctl audit resync                    rapikan acara kalender hari ini sesuai audit.json:
                                           tugas yang dimulai hari ini punya acara "audit-<id>";
@@ -70,7 +77,9 @@ USAGE = """Pakai:
                                           pertanyaan PM; --clear (Stop/UserPromptSubmit/PostToolUse) -> tutup popup.
                                           Hanya sesi PM: env DESKWIDGETS_ROLE=pm, atau cwd di config pm.cwd
   deskctl ask --from-hook                 sama dengan `deskctl hook`
-  deskctl note "<teks>"                   tambah baris "HH:MM <teks>" ke Catatan hari ini (notes/<tanggal>.txt)
+  deskctl note "<teks>"                   tambah baris "HH:MM <teks>" ke Catatan hari ini (notes/<tanggal>.txt);
+                                          perubahan status audit & notify dicatat otomatis (matikan:
+                                          deskctl config set notes.autoLog false)
   deskctl timer <menit> ["<label>"]       set timer dan mulai
   deskctl timer pause | reset [menit]      reset (opsional: atur ulang ke N menit tanpa mulai)
   deskctl schedule "<judul>" <HH:MM> <menit>   tambah acara hari ini di kalender "Audit UI"
@@ -384,6 +393,18 @@ def _audit(o, args):
         if not (n == 2 and a[1]):
             usage_exit(o, "pakai: deskctl audit cancel <id> \"<alasan>\"")
         o.result(core.audit_cancel(a[0], a[1]))
+    elif sub == "waitpr":
+        if not 1 <= n <= 2:
+            usage_exit(o, "pakai: deskctl audit waitpr <id> [catatan]")
+        o.result(core.audit_waitpr(a[0], a[1] if n > 1 else ""))
+    elif sub == "hold":
+        if not 1 <= n <= 2:
+            usage_exit(o, "pakai: deskctl audit hold <id> [alasan]")
+        o.result(core.audit_hold(a[0], a[1] if n > 1 else ""))
+    elif sub == "resume":
+        if n != 1:
+            usage_exit(o, "pakai: deskctl audit resume <id>")
+        o.result(core.audit_resume(a[0]))
     elif sub == "resync":
         if n != 0:
             usage_exit(o, "pakai: deskctl audit resync")

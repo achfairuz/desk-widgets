@@ -522,7 +522,7 @@ class Handler(BaseHTTPRequestHandler):
             r = core.audit_add(str(b.get("area") or ""), str(b.get("task") or ""), str(b.get("priority") or ""),
                                str(b.get("estimate") or ""), str(b.get("note") or ""))
             return self._json(dict(r.as_dict(), ok=True))
-        m = re.fullmatch(r"/audit/([A-Za-z0-9_.-]{1,20})/(start|review|revise|done|cancel|set)", p)
+        m = re.fullmatch(r"/audit/([A-Za-z0-9_.-]{1,20})/(start|review|revise|done|cancel|waitpr|hold|resume|set)", p)
         if m and method == "POST":
             return self._audit_action(m.group(1), m.group(2), self._json_body())
         if route == ("GET", "/notes"):
@@ -621,6 +621,12 @@ class Handler(BaseHTTPRequestHandler):
             r = core.audit_done(iid, str(b.get("pr") or ""), wait=False)
         elif action == "cancel":
             r = core.audit_cancel(iid, str(b.get("reason") or ""), wait=False)
+        elif action == "waitpr":
+            r = core.audit_waitpr(iid, str(b.get("note") or ""), wait=False)
+        elif action == "hold":
+            r = core.audit_hold(iid, str(b.get("reason") or ""), wait=False)
+        elif action == "resume":
+            r = core.audit_resume(iid, wait=False)
         else:
             field = str(b.get("field") or "")
             if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,40}", field):

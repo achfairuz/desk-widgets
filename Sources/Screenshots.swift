@@ -4,6 +4,7 @@ import AppKit
 // MARK: - `DeskWidgets --render-screenshots <folder>`
 //
 // Render widget Audit, Timer, Catatan dan Prompt untuk setiap tema ke <folder>/macos-<tema>.png lalu keluar.
+// `--detail <id>` (boleh berulang): popup detail tugas itu juga, ke <folder>/macos-<tema>-detail-<id>.png.
 // Jendela offscreen yang tidak pernah ditampilkan (tidak di-orderFront, policy .prohibited); ImageRenderer tidak
 // dipakai karena tidak menggambar NSViewRepresentable / List. Pakai bersama DESKWIDGETS_HOME=<folder data contoh>: semua data dibaca dari
 // sana. Tidak menulis config.json, tidak mengubah tema/UserDefaults, tidak memakai wallpaper (latar = gradien).
@@ -18,12 +19,13 @@ enum ScreenshotRenderer {
         }
         AppConfig.shared.readOnly = true
         let dir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
-        let code = MainActor.assumeIsolated { render(to: dir) }
+        let details = args.indices.filter { args[$0] == "--detail" && $0 + 1 < args.count }.map { args[$0 + 1] }
+        let code = MainActor.assumeIsolated { render(to: dir, details: details) }
         exit(code)
     }
 
     @MainActor
-    static func render(to dir: URL) -> Int32 {
+    static func render(to dir: URL, details: [String] = []) -> Int32 {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let audit = AuditStore()
         let timer = TimerStore()
@@ -31,10 +33,20 @@ enum ScreenshotRenderer {
         let prompt = PromptStore()
         NSApplication.shared.setActivationPolicy(.prohibited)
         var failed = false
+        var jobs: [(ThemeKind, String, AnyView)] = []
         for kind in ThemeKind.allCases {
-            let page = ScreenshotPage(kind: kind, audit: audit, timer: timer, notes: notes, prompt: prompt)
-                .environment(\.palette, kind.palette)
-            let host = NSHostingView(rootView: AnyView(page))
+            jobs.append((kind, "macos-\(kind.rawValue).png",
+                         AnyView(ScreenshotPage(kind: kind, audit: audit, timer: timer, notes: notes, prompt: prompt)
+                            .environment(\.palette, kind.palette))))
+            for id in details {
+                jobs.append((kind, "macos-\(kind.rawValue)-detail-\(id).png",
+                             AnyView(AuditDetailCard(audit: audit, id: id, promptAvailable: true)
+                                .padding(20).background(ScreenshotPage.backdrop(kind))
+                                .environment(\.palette, kind.palette))))
+            }
+        }
+        for (kind, name, page) in jobs {
+            let host = NSHostingView(rootView: page)
             let size = host.fittingSize
             let win = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
                                styleMask: .borderless, backing: .buffered, defer: false)
@@ -44,7 +56,7 @@ enum ScreenshotRenderer {
             host.frame = NSRect(origin: .zero, size: size)
             host.layoutSubtreeIfNeeded()
             RunLoop.main.run(until: Date().addingTimeInterval(1.0))   // biarkan SwiftUI/List selesai menggambar
-            let out = dir.appendingPathComponent("macos-\(kind.rawValue).png")
+            let out = dir.appendingPathComponent(name)
             guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
                 print("GAGAL: \(out.lastPathComponent)")
                 failed = true
@@ -70,7 +82,7 @@ enum ScreenshotRenderer {
 }
 
 /// Susunan widget seperti di desktop (ukuran dari Layouts), di atas latar gradien per tema.
-private struct ScreenshotPage: View {
+struct ScreenshotPage: View {
     let kind: ThemeKind
     let audit: AuditStore
     let timer: TimerStore
@@ -94,10 +106,10 @@ private struct ScreenshotPage: View {
             }
         }
         .padding(20)
-        .background(background)
+        .background(Self.backdrop(kind))
     }
 
-    @ViewBuilder private var background: some View {
+    @ViewBuilder static func backdrop(_ kind: ThemeKind) -> some View {
         switch kind {
         case .pastel:
             LinearGradient(colors: [Theme.cream, Theme.lavenderSoft, Theme.pinkSoft], startPoint: .topLeading, endPoint: .bottomTrailing)

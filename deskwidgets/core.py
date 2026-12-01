@@ -722,20 +722,24 @@ def schedule_add(title, hm, minutes, res=None, wait=True):
 # ---------------------------------------------------------------------------------------------------------
 # Audit (audit.json)
 
-STATUSES = ["belum", "berjalan", "review", "revisi", "selesai", "dibatalkan"]
+STATUSES = ["belum", "berjalan", "menunggu-pr", "review", "revisi", "hold", "selesai", "dibatalkan"]
+# menunggu-pr: code finished, PR not opened yet (review = PR is open). hold: paused for now (not cancelled);
+# holdFrom keeps the status to go back to with `audit resume`.
+HOLD_FIELDS = ("holdFrom", "holdReason", "heldAt", "holdTimerSec")
 
 
 def audit_path():
     return path("audit.json")
 
 
-def add_history(it, kind, note=""):
+def add_history(it, kind, note="", **extra):
     h = it.get("history")
     if not isinstance(h, list):
         h = []
     e = {"at": now_iso(), "kind": kind}
     if note:
         e["note"] = note
+    e.update({k: v for k, v in extra.items() if v not in (None, "")})
     h.append(e)
     it["history"] = h
 
@@ -763,6 +767,42 @@ def _find(data, iid):
 def _save_audit(d):
     d["updatedAt"] = now_iso()
     write_atomic(audit_path(), d)
+
+
+def _open_event_key(it, iid, status):
+    """Calendar key of the event still open for a task in `status` (berjalan/revisi), else None.
+
+    After `audit resume` the open event has its own key (calKey); otherwise audit-<id> / revisi-<id>-<n>.
+    """
+    if status not in ("berjalan", "revisi"):
+        return None
+    if it.get("calKey"):
+        return it["calKey"]
+    if status == "berjalan":
+        return "audit-%s" % iid
+    return "revisi-%s-%d" % (iid, int(it.get("revisions") or 0))
+
+
+def _leave_status(it, iid, status):
+    """Clear hold/resume bookkeeping when a task changes status; returns the open event key to end."""
+    key = _open_event_key(it, iid, status)
+    it.pop("calKey", None)
+    for k in HOLD_FIELDS:
+        it.pop(k, None)
+    return key
+
+
+def _item_timer_labels(it):
+    t = "#%s %s" % (it.get("id"), it.get("task", ""))
+    return (t, "Revisi " + t)
+
+
+def _item_timer(it):
+    """Timer state when the shared timer currently belongs to this task (by label), else None."""
+    st = timer_state()
+    if st.get("label") in _item_timer_labels(it) and st.get("state") in ("running", "paused", "finished"):
+        return st
+    return None
 
 
 def audit_read():
@@ -840,6 +880,7 @@ def audit_add(area, task, prio, est, note=""):
         items.append(it)
         _save_audit(d)
     res.say("audit #%s ditambahkan: %s (%s, estimasi %d menit)" % (iid, task, p, minutes))
+    _audit_log(it, "Ditambahkan", "%s, %s" % (p, "%d menit" % minutes))
     res.data["item"] = it
     return res
 
@@ -849,6 +890,7 @@ def audit_start(iid, wait=True):
     with locked():
         d = _audit_load()
         it = _find(d, iid)
+        _leave_status(it, iid, it.get("status"))
         it["status"] = "berjalan"
         it["startedAt"] = now_iso()
         it.pop("finishedAt", None)
@@ -858,6 +900,7 @@ def audit_start(iid, wait=True):
     est = int(float(it.get("estimateMin") or 30))
     label = "#%s %s" % (it.get("id"), it.get("task", ""))
     res.say("audit #%s: berjalan (estimasi %s menit)" % (iid, est))
+    _audit_log(it, "Berjalan")
     timer_command("start", str(est), label)
     res.say("timer: %s menit, label \"%s\"" % (est, label))
     cal_cmd({"op": "add", "key": "audit-" + str(iid), "title": "[Audit] " + label, "start": it["startedAt"],
@@ -871,8 +914,9 @@ def audit_review(iid, pr="", wait=True):
     with locked():
         d = _audit_load()
         it = _find(d, iid)
-        was_rev = it.get("status") == "revisi"
-        was_run = it.get("status") == "berjalan"
+        prev = it.get("status")
+        own_timer = prev in ("hold", "menunggu-pr") and _item_timer(it)
+        end_key = _leave_status(it, iid, prev)
         it["status"] = "review"
         if pr:
             it["pr"] = normalize_pr(pr)
@@ -880,15 +924,16 @@ def audit_review(iid, pr="", wait=True):
         n = sum(1 for h in it["history"] if h.get("kind") == "review")
         _save_audit(d)
     res.say("audit #%s: review%s" % (iid, (" (PR %s)" % it["pr"]) if it.get("pr") else ""))
-    timer_command("reset")
-    res.say("timer: reset")
+    _audit_log(it, "Review", it.get("pr", ""))
+    # From hold / menunggu-pr the timer may belong to another task by now: reset only our own.
+    if prev not in ("hold", "menunggu-pr") or own_timer:
+        timer_command("reset")
+        res.say("timer: reset")
     title = "[Review] #%s %s" % (it.get("id"), it.get("task", ""))
     if it.get("pr"):
         title += " \u00b7 PR %s" % it["pr"]
-    if was_rev:
-        cal_cmd({"op": "end", "key": "revisi-%s-%d" % (iid, int(it.get("revisions") or 0))}, res, wait)
-    if was_run:
-        cal_cmd({"op": "end", "key": "audit-%s" % iid}, res, wait)
+    if end_key:
+        cal_cmd({"op": "end", "key": end_key}, res, wait)
     cal_cmd({"op": "add", "kind": "review", "key": "review-%s-%d" % (iid, n), "title": title, "start": now_iso(),
              "minutes": 15}, res, wait)
     res.data["item"] = it
@@ -905,7 +950,7 @@ def audit_revise(iid, note, minutes=30, wait=True):
     with locked():
         d = _audit_load()
         it = _find(d, iid)
-        was_run = it.get("status") == "berjalan"
+        end_key = _leave_status(it, iid, it.get("status"))
         it["status"] = "revisi"
         it["revisions"] = n = int(it.get("revisions") or 0) + 1
         it["revisionStartedAt"] = now_iso()
@@ -914,11 +959,12 @@ def audit_revise(iid, note, minutes=30, wait=True):
         add_history(it, "revisi", note)
         _save_audit(d)
     res.say("audit #%s: revisi ke-%d (%s)" % (iid, n, note))
+    _audit_log(it, "Revisi ke-%d" % n, note)
     label = "Revisi #%s %s" % (it.get("id"), it.get("task", ""))
     timer_command("start", str(mins), label)
     res.say("timer: %d menit, label \"%s\"" % (mins, label))
-    if was_run:
-        cal_cmd({"op": "end", "key": "audit-%s" % iid}, res, wait)
+    if end_key:
+        cal_cmd({"op": "end", "key": end_key}, res, wait)
     cal_cmd({"op": "add", "kind": "revisi", "key": "revisi-%s-%d" % (iid, n),
              "title": "[Revisi] #%s %s" % (it.get("id"), it.get("task", "")),
              "notes": note, "start": it["revisionStartedAt"], "minutes": mins}, res, wait)
@@ -931,8 +977,9 @@ def audit_done(iid, pr="", wait=True):
     with locked():
         d = _audit_load()
         it = _find(d, iid)
-        was_rev = it.get("status") == "revisi"
-        was_run = it.get("status") not in ("review", "revisi")
+        prev = it.get("status")
+        own_timer = prev in ("hold", "menunggu-pr") and _item_timer(it)
+        end_key = _leave_status(it, iid, prev)
         it["status"] = "selesai"
         it["finishedAt"] = now_iso()
         if pr:
@@ -940,14 +987,13 @@ def audit_done(iid, pr="", wait=True):
         add_history(it, "selesai", ("PR %s" % it["pr"]) if it.get("pr") else "")
         _save_audit(d)
     res.say("audit #%s: selesai%s" % (iid, (" (PR %s)" % it["pr"]) if it.get("pr") else ""))
-    timer_command("reset")
-    res.say("timer: reset")
-    if was_rev:
-        cal_cmd({"op": "end", "key": "revisi-%s-%d" % (iid, int(it.get("revisions") or 0))}, res, wait)
-    # The audit event ends now only when the task goes straight from "berjalan" to done;
-    # after review/revisi it already ended back then.
-    if was_run:
-        cal_cmd({"op": "end", "key": "audit-%s" % iid}, res, wait)
+    _audit_log(it, "Selesai", it.get("pr", ""))
+    if prev not in ("hold", "menunggu-pr") or own_timer:
+        timer_command("reset")
+        res.say("timer: reset")
+    # Only the event still open (berjalan/revisi) ends now; after review, menunggu-pr or hold it already ended.
+    if end_key:
+        cal_cmd({"op": "end", "key": end_key}, res, wait)
     res.data["item"] = it
     return res
 
@@ -962,18 +1008,131 @@ def audit_cancel(iid, reason, wait=True):
         prev = it.get("status", "belum")
         if prev == "dibatalkan":
             raise DeskError("tugas #%s sudah dibatalkan" % iid)
+        own_timer = prev == "hold" and _item_timer(it)
+        end_key = _leave_status(it, iid, prev)
         it["status"] = "dibatalkan"
         it["cancelledAt"] = now_iso()
         add_history(it, "batal", reason)
         _save_audit(d)
     res.say("audit #%s: dibatalkan (%s)" % (iid, reason))
-    if prev in ("berjalan", "revisi"):
+    _audit_log(it, "Batal", reason)
+    if prev in ("berjalan", "revisi") or own_timer:
         timer_command("reset")
         res.say("timer: reset")
-    if prev == "berjalan":
-        cal_cmd({"op": "end", "key": "audit-%s" % iid}, res, wait)
-    if prev == "revisi":
-        cal_cmd({"op": "end", "key": "revisi-%s-%d" % (iid, int(it.get("revisions") or 0))}, res, wait)
+    if end_key:
+        cal_cmd({"op": "end", "key": end_key}, res, wait)
+    res.data["item"] = it
+    return res
+
+
+def audit_waitpr(iid, note="", wait=True):
+    """Code finished but the PR is not opened yet (`review` = PR open). Ends the open event, resets the timer."""
+    res = Result()
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        prev = it.get("status", "belum")
+        if prev in ("selesai", "dibatalkan"):
+            raise DeskError("tugas #%s sudah %s" % (iid, prev))
+        own_timer = prev in ("berjalan", "revisi") or (prev == "hold" and _item_timer(it))
+        end_key = _leave_status(it, iid, prev)
+        it["status"] = "menunggu-pr"
+        it["waitPrAt"] = now_iso()
+        it.pop("finishedAt", None)
+        add_history(it, "menunggu-pr", note)
+        _save_audit(d)
+    res.say("audit #%s: menunggu PR%s" % (iid, (" (%s)" % note) if note else ""))
+    _audit_log(it, "Menunggu PR", note)
+    if own_timer:
+        timer_command("reset")
+        res.say("timer: reset")
+    if end_key:
+        cal_cmd({"op": "end", "key": end_key}, res, wait)
+    res.data["item"] = it
+    return res
+
+
+def audit_hold(iid, reason="", wait=True):
+    """Pause a task (not cancelled): remembers the status to go back to, pauses its timer, ends today's event."""
+    res = Result()
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        prev = it.get("status", "belum")
+        if prev == "hold":
+            raise DeskError("tugas #%s sudah hold (pakai: deskctl audit resume %s)" % (iid, iid))
+        if prev in ("selesai", "dibatalkan"):
+            raise DeskError("tugas #%s sudah %s" % (iid, prev))
+        tst = _item_timer(it) if prev in ("berjalan", "revisi") else None
+        end_key = _leave_status(it, iid, prev)
+        it["status"] = "hold"
+        it["holdFrom"] = prev
+        it["heldAt"] = now_iso()
+        if reason:
+            it["holdReason"] = reason
+        if tst:
+            it["holdTimerSec"] = int(round(tst["remainingSec"]))
+        add_history(it, "hold", reason, **{"from": prev})
+        _save_audit(d)
+    res.say("audit #%s: hold (dari %s)%s" % (iid, prev, (": " + reason) if reason else ""))
+    _audit_log(it, "Hold", reason)
+    if tst and tst.get("state") == "running":
+        timer_command("pause")
+        res.say("timer: dijeda (sisa %s)" % _fmt_sec(it.get("holdTimerSec") or 0))
+    if end_key:
+        cal_cmd({"op": "end", "key": end_key}, res, wait)
+    res.data["item"] = it
+    return res
+
+
+def _fmt_sec(sec):
+    sec = max(0, int(sec))
+    return "%d:%02d" % (sec // 60, sec % 60)
+
+
+def audit_resume(iid, wait=True):
+    """Back to the status before `hold` (default berjalan); berjalan/revisi resume the timer and get a new event."""
+    res = Result()
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        if it.get("status") != "hold":
+            raise DeskError("tugas #%s tidak sedang hold (status %s)" % (iid, it.get("status", "belum")))
+        to = it.get("holdFrom")
+        to = to if to in ("belum", "berjalan", "menunggu-pr", "review", "revisi") else "berjalan"
+        left = _num(it.get("holdTimerSec"))
+        reason = it.get("holdReason", "")
+        for k in HOLD_FIELDS:
+            it.pop(k, None)
+        it.pop("calKey", None)
+        it["status"] = to
+        add_history(it, "lanjut", "", to=to)
+        n = sum(1 for h in it["history"] if isinstance(h, dict) and h.get("kind") == "lanjut")
+        task = "#%s %s" % (it.get("id"), it.get("task", ""))
+        ev = None
+        if to in ("berjalan", "revisi"):
+            if to == "berjalan":
+                full = int(float(it.get("estimateMin") or 30))
+                label, kind, key = task, "audit", "audit-%s-%d" % (iid, n)
+                title = "[Audit] " + task
+            else:
+                full = int(float(it.get("revisionMin") or 30))
+                label, kind = "Revisi " + task, "revisi"
+                key = "revisi-%s-%d-%d" % (iid, int(it.get("revisions") or 0), n)
+                title = "[Revisi] " + task
+            mins = (left / 60.0) if left and left > 0 else float(full)
+            it["calKey"] = key
+            ev = {"op": "add", "kind": kind, "key": key, "title": title, "start": now_iso(),
+                  "minutes": max(1, int(round(mins)))}
+        _save_audit(d)
+    res.say("audit #%s: lanjut, status %s%s" % (iid, to, (" (hold: %s)" % reason) if reason else ""))
+    _audit_log(it, "Lanjut (%s)" % to)
+    if ev:
+        m = round(mins, 2)
+        m = int(m) if m == int(m) else m
+        timer_command("start", str(m), label)
+        res.say("timer: %s menit, label \"%s\"" % (m, label))
+        cal_cmd(ev, res, wait)
     res.data["item"] = it
     return res
 
@@ -1000,9 +1159,8 @@ def audit_resync(wait=True):
             def first(kind):
                 ts = [t for t in (parse_iso(h.get("at")) for h in hist if h.get("kind") == kind) if t and t >= start]
                 return min(ts) if ts else None
-            end, why = first("review"), "review"
-            if not end:
-                end, why = first("revisi"), "revisi"
+            firsts = [(t, k) for t, k in ((first(k), k) for k in ("review", "revisi", "menunggu-pr", "hold")) if t]
+            end, why = min(firsts) if firsts else (None, "")
             if not end:
                 end, why = parse_iso(it.get("finishedAt")), "finishedAt"
             if not end:
@@ -1086,6 +1244,7 @@ def notify(title, body="", item="", url=""):
         m["url"] = url
     _append_message(m)
     res.say("kabar PM terkirim ke widget: %s%s (id %s)" % (title, (" #" + item) if item else "", m["id"]))
+    note_autolog("PM: " + _clip(title, 80) + ((" (#%s)" % item) if item else ""))
     res.data["message"] = m
     return res
 
@@ -1152,6 +1311,53 @@ def note_append(text):
         write_text_atomic(p, old + sep + line + "\n")
     res.say("catatan: " + line + "  (" + os.path.basename(p) + ")")
     return res
+
+
+def _autolog_enabled():
+    c = load_or(config_path(), {})
+    n = c.get("notes") if isinstance(c, dict) else None
+    v = n.get("autoLog", True) if isinstance(n, dict) else True
+    return v not in (False, "false", "0", 0, "off", "no")
+
+
+def _clip(text, n):
+    t = " ".join(str(text or "").split())
+    return t if len(t) <= n else t[:n - 1].rstrip() + "\u2026"
+
+
+def note_autolog(text):
+    """Append "HH:MM <text>" to today's notes (status changes, PM news) unless notes.autoLog is false.
+
+    Append-only under the same lock as `deskctl note`, so the app/web editor (baseline merge in notes_save)
+    keeps the line. Skips a line identical to the last one. Never raises: logging must not break a command.
+    """
+    try:
+        if not _autolog_enabled():
+            return None
+        with locked():
+            notes_migrate()
+            now = datetime.datetime.now()
+            p = notes_file(now.strftime("%Y-%m-%d"))
+            old = read_note(p) or ""
+            last = next((l for l in reversed(old.split("\n")) if l.strip()), "")
+            if re.sub(r"^\d{1,2}[:.]\d{2} ", "", last) == text:
+                return None
+            line = now.strftime("%H:%M") + " " + text
+            sep = "" if (old == "" or old.endswith("\n")) else "\n"
+            write_text_atomic(p, old + sep + line + "\n")
+            return line
+    except Exception:  # noqa: BLE001 - best effort
+        return None
+
+
+def _audit_log(it, label, extra=""):
+    """Notes line for an audit status change: "#42 → Review · app#817 — <task, max 60 chars>"."""
+    t = "#%s \u2192 %s" % (it.get("id"), label)
+    if extra:
+        t += " \u00b7 " + _clip(extra, 80)
+    if it.get("task"):
+        t += " \u2014 " + _clip(it["task"], 60)
+    note_autolog(t)
 
 
 def notes_get(day=None):

@@ -21,6 +21,8 @@
   --mint: #d3f4d1;
   --yellow: #fff0b3;
   --peach: #ffdccf;
+  --indigo: #ddd6ff;
+  --hold: #f1dfc6;
   --gray: #ece7f1;
   --danger: #c22f4f;
   --ok: #217a3e;
@@ -55,6 +57,8 @@
     --mint: rgba(111, 211, 184, 0.24);
     --yellow: rgba(255, 210, 122, 0.24);
     --peach: rgba(255, 156, 138, 0.26);
+    --indigo: rgba(140, 124, 255, 0.34);
+    --hold: rgba(216, 180, 138, 0.26);
     --gray: rgba(255, 255, 255, 0.1);
     --danger: #ff8d9f;
     --ok: #8fe0a8;
@@ -84,6 +88,8 @@
   --mint: rgba(111, 211, 184, 0.24);
   --yellow: rgba(255, 210, 122, 0.24);
   --peach: rgba(255, 156, 138, 0.26);
+  --indigo: rgba(140, 124, 255, 0.34);
+  --hold: rgba(216, 180, 138, 0.26);
   --gray: rgba(255, 255, 255, 0.1);
   --danger: #ff8d9f;
   --ok: #8fe0a8;
@@ -119,6 +125,8 @@
   --mint: #c4f0c2;
   --yellow: #ffe38a;
   --peach: #ffdccf;
+  --indigo: #d9d1ff;
+  --hold: #f0dcc2;
   --gray: #f1eaf6;
   --sparkle: #ff8fb8;
   --shadow: 0 4px 18px rgba(91, 74, 107, 0.14);
@@ -152,6 +160,8 @@
   --mint: rgba(111, 211, 184, 0.35);
   --yellow: rgba(255, 210, 122, 0.3);
   --peach: rgba(255, 156, 138, 0.3);
+  --indigo: rgba(140, 124, 255, 0.42);
+  --hold: rgba(216, 180, 138, 0.3);
   --gray: rgba(255, 255, 255, 0.1);
   --danger: #ff8d9f;
   --ok: #8fe0a8;
@@ -193,6 +203,8 @@
   --mint: #8fe388;
   --yellow: #ffe14d;
   --peach: #ff9c8a;
+  --indigo: #6a4de8;
+  --hold: #e9d3b4;
   --gray: #e6e6e6;
   --danger: #c41e21;
   --ok: #1b7a32;
@@ -309,6 +321,13 @@ a.chip-pr:hover { text-decoration: underline; }
 .status-berjalan { background: var(--sky); }
 .status-review { background: var(--yellow); }
 .status-revisi { background: var(--peach); }
+.status-menunggu-pr { background: var(--indigo); }
+.status-hold { background: var(--hold); }
+/* pause icon: two bars */
+.status-hold::before {
+  content: ""; display: inline-block; width: 2px; height: 0.62em; margin-right: 6px; vertical-align: -0.02em;
+  border-left: 2.5px solid currentColor; border-right: 2.5px solid currentColor; opacity: 0.8;
+}
 .status-selesai { background: var(--mint); }
 .status-dibatalkan { background: var(--gray); text-decoration: line-through; opacity: 0.8; }
 .send-terkirim { background: var(--mint); }
@@ -420,6 +439,8 @@ html.single body { min-height: 100vh; }
 .task-meta { font-size: 0.78rem; color: var(--ink-soft); }
 .task-side { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; justify-content: flex-end; }
 .status-row-selesai .task-title, .status-row-dibatalkan .task-title { opacity: 0.65; }
+.status-row-hold { opacity: 0.62; }
+.status-row-hold:hover, .status-row-hold:focus-within { opacity: 1; }
 .rev { font-size: 0.74rem; color: var(--accent-ink); font-weight: 600; }
 
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; margin: 10px 0 0; }
@@ -671,6 +692,8 @@ select.theme-sel { width: auto; min-height: 34px; padding: 4px 8px; border-radiu
   transform: skewY(30deg) rotate(45deg);
 }
 :root[data-theme="comic"] .status-dibatalkan { opacity: 1; color: #555; }
+:root[data-theme="comic"] .status-menunggu-pr { background: #6a4de8; color: #fff; }
+:root[data-theme="comic"] .status-hold { background: #e9d3b4; color: var(--c-ink); }
 :root[data-theme="comic"] .prio { border: 2px solid currentColor; }
 
 :root[data-theme="comic"] .segmented { background: #fff; border: 2.5px solid var(--c-ink); }

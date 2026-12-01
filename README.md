@@ -52,11 +52,11 @@ lives in a terminal you are not always looking at. DeskWidgets puts it on your d
 
 | Widget | What it does |
 |---|---|
-| **Tasks** (`audit`) | Task list with status *belum → berjalan → review → revisi → selesai / dibatalkan*, priorities, estimates, PR chips (`app #12`) that open GitHub. Updated by `deskctl audit …`. |
+| **Tasks** (`audit`) | Task list with status *belum → berjalan → menunggu-pr → review → revisi → selesai / dibatalkan* (plus *hold* to pause a task), priorities, estimates, PR chips (`app #12`) that open GitHub. Updated by `deskctl audit …`. |
 | **Schedule** (`schedule`) | Today's time blocks created by `deskctl` (on macOS also written to Calendar). |
 | **Calendar** (`calendar`) | Month view; days with task activity get a dot (native macOS app). |
 | **Timer** (`timer`) | Countdown, started by `deskctl audit start` / `deskctl timer`. |
-| **Notes** (`notes`) | One note file per day, with history. |
+| **Notes** (`notes`) | One note file per day, with history. Status changes and PM news are logged there automatically (`notes.autoLog`). |
 | **Prompt** (`prompt`) | Send instructions and pasted/dropped images to the PM session, quick-action chips, reply history, numbered-choice buttons. |
 | **Messages** (`messages`) | What the PM sent back (`deskctl reply` / `deskctl notify`). |
 | **PM dialog** (`pmdialog`) | Popup when the PM session asks for permission or asks a question. |
@@ -231,6 +231,28 @@ About five minutes from download to the first prompt.
 5. **Send your first prompt**: type *"Status?"* in the Prompt widget and press Enter. Ask the PM to do something;
    it adds the task with `deskctl audit add …` and the Tasks widget updates within a second.
 
+### Task statuses
+
+| Status | Meaning | Set with |
+|---|---|---|
+| `belum` | To do | `deskctl audit add` |
+| `berjalan` | In progress (timer + calendar block) | `deskctl audit start <id>` |
+| `menunggu-pr` | Awaiting PR: code finished, PR **not opened yet** | `deskctl audit waitpr <id> [note]` |
+| `review` | PR open, waiting for review/merge | `deskctl audit review <id> "<repo>#<PR>"` |
+| `revisi` | Changes requested | `deskctl audit revise <id> "<note>" [minutes]` |
+| `hold` | On hold: paused for now, not cancelled | `deskctl audit hold <id> [reason]` |
+| `selesai` | Done | `deskctl audit done <id> [pr]` |
+| `dibatalkan` | Cancelled | `deskctl audit cancel <id> "<reason>"` |
+
+`hold` remembers the previous status and the reason, pauses the task's timer and ends today's calendar block;
+`deskctl audit resume <id>` returns to the previous status (default `berjalan`), continues the timer from what was
+left and opens a new block. On hold and awaiting-PR tasks carry over to the next day like any unfinished task; the
+board lists in-progress, awaiting-PR and review first, then on-hold and to-do, then done and cancelled.
+
+Each status change and each `deskctl notify` also adds a line to today's notes, for example
+`14:05 #42 → Review · app#817 — Fix the sign-up button` (task titles are cut at 60 characters, an identical line in a
+row is skipped). Turn it off with `deskctl config set notes.autoLog false`.
+
 ## Connecting to Claude Code
 
 DeskWidgets talks to Claude Code in three ways. The installers set up all three; this is what they do.
@@ -298,6 +320,7 @@ deskctl config remove-template "Buka PR"
 deskctl config set prompt.prefix "[Widget #{item}]"
 deskctl config set calendar.name "Work"
 deskctl config set theme.name comic                    # auto | light | dark | pastel | anime | comic
+deskctl config set notes.autoLog false                 # stop logging status changes to today's notes
 deskctl config set pm.cwd '["~/work/pm"]'
 ```
 

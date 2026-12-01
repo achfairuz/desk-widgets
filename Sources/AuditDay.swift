@@ -91,14 +91,15 @@ extension AuditItem {
 
     /// Status pada akhir hari `dayEnd` menurut history; nil = tidak bisa diturunkan.
     func status(before dayEnd: Date) -> String? {
-        var ev = history.map { ($0.at, $0.kind) }
-        if let s = startedAt, !history.contains(where: { $0.kind == "mulai" }) { ev.append((s, "mulai")) }
-        if let f = finishedAt, !history.contains(where: { $0.kind == "selesai" }) { ev.append((f, "selesai")) }
+        var ev = history.map { ($0.at, $0.kind, $0.to) }
+        if let s = startedAt, !history.contains(where: { $0.kind == "mulai" }) { ev.append((s, "mulai", nil)) }
+        if let f = finishedAt, !history.contains(where: { $0.kind == "selesai" }) { ev.append((f, "selesai", nil)) }
         if ev.isEmpty { return status == "belum" ? "belum" : nil }
         guard let last = ev.filter({ $0.0 < dayEnd }).max(by: { $0.0 < $1.0 }) else { return "belum" }
         switch last.1 {
         case "mulai": return "berjalan"
-        case "review", "revisi", "selesai": return last.1
+        case "menunggu-pr", "review", "revisi", "hold", "selesai": return last.1
+        case "lanjut": return last.2 ?? "berjalan"      // resume: kembali ke status sebelum hold
         case "batal": return "dibatalkan"
         default: return nil
         }
@@ -145,7 +146,7 @@ extension AuditStore {
         return out
     }
 
-    /// Hari-hari yang punya aktivitas audit (dibuat, mulai, review, revisi, selesai) — untuk titik di Kalender.
+    /// Hari-hari yang punya aktivitas audit (dibuat, mulai, menunggu PR, review, revisi, hold, selesai) — untuk titik di Kalender.
     var activityDays: Set<Date> {
         let cal = Calendar.current
         var s = Set<Date>()
