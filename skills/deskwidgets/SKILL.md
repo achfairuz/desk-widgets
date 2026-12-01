@@ -28,8 +28,8 @@ desktop immediately; the app reloads files on change.
 8. **Prompts from the widget** arrive prefixed with the configured prefix, default `[Widget Audit #<id>]`
    (or `[Widget Audit]` without a task). Treat them like any user message about that task. Lines
    `[gambar] /path/file.png` are attached screenshots — read the file.
-9. **Replies when the screen is not read.** If the widget's backend is `terminal` (Terminal.app/iTerm2), the
-   widget cannot read your answer from the screen. After answering a widget prompt, also send the answer:
+9. **Replies when the screen is not read.** If the widget's backend is `terminal` (Terminal.app/iTerm2) or
+   `clipboard` (web UI on Linux/Windows), the widget cannot read your answer from the screen. After answering a widget prompt, also send the answer:
    `deskctl reply "<answer>" --item <id>`. It is harmless on other backends. If you offer choices, use a
    numbered list ending with a question — the popup turns them into buttons.
 
