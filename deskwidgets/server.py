@@ -774,10 +774,12 @@ def main(argv=None):
     hub.stop()
     srv.shutdown()
     srv.server_close()
+    # Close the file before removing it: Windows cannot delete a file that is still open.
     try:
         with open(token_path, encoding="utf-8") as f:
-            if f.read().strip() == srv.token:
-                os.remove(token_path)
+            ours = f.read().strip() == srv.token
+        if ours:
+            os.remove(token_path)
     except OSError:
         pass
     return 0
