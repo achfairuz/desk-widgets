@@ -25,3 +25,8 @@ notes/
 .vscode/
 .idea/
 *.swp
+
+# Desktop app (Tauri)
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/

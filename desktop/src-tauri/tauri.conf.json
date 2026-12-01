@@ -1,0 +1,55 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "DeskWidgets",
+  "version": "0.2.0",
+  "identifier": "io.github.deskwidgets.desktop",
+  "build": {
+    "frontendDist": "../splash"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "macOSPrivateApi": true,
+    "windows": [],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "publisher": "DeskWidgets contributors",
+    "copyright": "MIT License, DeskWidgets contributors",
+    "license": "MIT",
+    "category": "Productivity",
+    "shortDescription": "Desktop widgets for a Claude Code PM session",
+    "longDescription": "DeskWidgets shows a task board, schedule, timer, notes and a prompt box on your desktop and keeps them in sync with a Claude Code session through the deskctl CLI.",
+    "homepage": "https://github.com/achfairuz/desk-widgets",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "resources": {
+      "../../deskctl": "deskctl",
+      "../../deskwidgets/": "deskwidgets/",
+      "../../skills/": "skills/",
+      "../../examples/": "examples/",
+      "../../web/": "web/"
+    },
+    "linux": {
+      "deb": {
+        "depends": ["python3"]
+      }
+    },
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    },
+    "macOS": {
+      "minimumSystemVersion": "11.0"
+    }
+  }
+}
