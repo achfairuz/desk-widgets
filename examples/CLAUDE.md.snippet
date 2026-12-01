@@ -2,8 +2,10 @@
 
 - I track work on the DeskWidgets desktop widget. Use the `deskwidgets` skill and the `deskctl` CLI.
 - Add every new task I give you: `deskctl audit add "<area>" "<task>" <Tinggi|Sedang|Rendah> <minutes>`.
-- `deskctl audit start <id>` when work begins; `deskctl audit review <id> "<repo>#<PR>"` only once the PR is open;
+- `deskctl audit start <id>` when work begins; `deskctl audit waitpr <id>` when the code is done but the PR is not
+  open yet; `deskctl audit review <id> "<repo>#<PR>"` only once the PR is open;
   `deskctl audit revise <id> "<note>"` for change requests; `deskctl audit done <id>` after merge;
+  `deskctl audit hold <id> "<reason>"` / `deskctl audit resume <id>` to pause and continue;
   `deskctl audit cancel <id> "<reason>"` if I drop it.
 - Use a repo prefix (`app#12`, `web#3`) for any repo other than the default one (`deskctl config show`).
 - Send `deskctl notify "<title>" "<body>" --item <id> --url <link>` for important news (PR opened/merged, blocked).

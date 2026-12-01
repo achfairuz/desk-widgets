@@ -7,7 +7,8 @@ struct AuditItem: Identifiable, Equatable {
     var task: String
     var scale: String
     var priority: String
-    var status: String          // belum | berjalan | review | revisi | selesai
+    /// belum | berjalan | menunggu-pr | review | revisi | hold | selesai | dibatalkan (nilai lain tampil sebagai "belum").
+    var status: String
     var estimateMin: Int?
     var startedAt: Date?
     var finishedAt: Date?
@@ -20,6 +21,10 @@ struct AuditItem: Identifiable, Equatable {
     var history: [AuditEvent] = []
     var createdAt: Date?
     var cancelledAtRaw: Date?
+    /// Hanya saat hold: status sebelum hold, alasan, dan waktu mulai hold (deskctl audit hold).
+    var holdFrom: String?
+    var holdReason: String?
+    var heldAt: Date?
     /// Pertama kali terlihat oleh app (cadangan kalau createdAt/startedAt tidak ada).
     var firstSeen: Date?
     /// Hanya di tampilan per tanggal: tugas lanjutan dari hari sebelumnya (hari dibuat).
@@ -37,32 +42,67 @@ struct AuditItem: Identifiable, Equatable {
     var isRevision: Bool { status == "revisi" }
     /// Sedang digarap: pengerjaan pertama atau revisi.
     var isRunning: Bool { status == "berjalan" || status == "revisi" }
+    /// Dijeda sementara (`deskctl audit hold`); bukan batal, tetap terbawa ke hari berikutnya.
+    var isHold: Bool { status == "hold" }
+    /// Kode selesai, PR belum dibuka (`deskctl audit waitpr`).
+    var isWaitingPR: Bool { status == "menunggu-pr" }
+    /// Alasan hold: field holdReason, kalau tidak ada dari history "hold" terakhir.
+    var holdNote: String? { holdReason ?? history.last(where: { $0.kind == "hold" })?.note }
+    var holdSince: Date? { heldAt ?? history.last(where: { $0.kind == "hold" })?.at }
+    /// Urutan di daftar: digarap → menunggu PR → review → hold → belum → selesai → batal.
+    var statusRank: Int {
+        switch status {
+        case "berjalan", "revisi": return 0
+        case "menunggu-pr": return 1
+        case "review": return 2
+        case "hold": return 3
+        case "selesai": return 5
+        case "dibatalkan": return 6
+        default: return 4
+        }
+    }
 }
 
-/// Satu entri `history` di audit.json (ditulis deskctl): mulai | review | revisi | selesai.
+/// Satu entri `history` di audit.json (ditulis deskctl): mulai | menunggu-pr | review | revisi | hold | lanjut |
+/// selesai | batal. `to`: status tujuan entri "lanjut" (resume dari hold).
 struct AuditEvent: Equatable {
     var at: Date
     var kind: String
     var note: String?
+    var to: String? = nil
 }
 
 /// Filter daftar di widget Audit UI (disimpan di UserDefaults `audit.filter`).
 enum AuditFilter: String, CaseIterable {
-    case semua, aktif, belum, selesai, batal
+    case semua, aktif, menungguPR = "menunggu-pr", hold, belum, selesai, batal
     var label: String {
         switch self {
         case .semua: return "Semua"
         case .aktif: return "Aktif"
+        case .menungguPR: return "Menunggu PR"
+        case .hold: return "Hold"
         case .belum: return "Belum"
         case .selesai: return "Selesai"
         case .batal: return "Batal"
         }
     }
+    /// Chip yang hanya tampil kalau ada itemnya (atau sedang dipilih).
+    var optional: Bool { self == .menungguPR || self == .hold || self == .batal }
+    var help: String {
+        switch self {
+        case .aktif: return "Berjalan, revisi, menunggu PR, dan review"
+        case .menungguPR: return "Kode selesai, PR belum dibuka"
+        case .hold: return "Dijeda sementara (bukan batal)"
+        default: return "Tampilkan \(label.lowercased())"
+        }
+    }
     func matches(_ it: AuditItem) -> Bool {
         switch self {
         case .semua: return true
-        case .aktif: return ["berjalan", "review", "revisi"].contains(it.status)
-        case .belum: return it.status == "belum"
+        case .aktif: return ["berjalan", "menunggu-pr", "review", "revisi"].contains(it.status)
+        case .menungguPR: return it.isWaitingPR
+        case .hold: return it.isHold
+        case .belum: return !["berjalan", "menunggu-pr", "review", "revisi", "hold", "selesai", "dibatalkan"].contains(it.status)
         case .selesai: return it.isDone
         case .batal: return it.isCancelled
         }
@@ -92,34 +132,62 @@ struct AuditStatusChip: View {
     }
 
     private var classic: some View {
-        let (txt, fill): (String, Color) = switch item.status {
-        case "selesai": ("✓ selesai", Color(hex: 0x7BD389, alpha: p.isAnime ? 0.45 : 0.5))
-        case "berjalan": ("● jalan", p.accent.opacity(p.isAnime ? 0.6 : 0.45))
-        case "review": ("◐ review", Color(hex: 0x8AB4FF, alpha: p.isAnime ? 0.5 : 0.55))
-        case "revisi": ("↻ revisi", RevisiColor.classic.opacity(p.isAnime ? 0.6 : 0.55))
-        case "dibatalkan": ("✖ batal", Color(hex: 0xC9A3A8, alpha: p.isAnime ? 0.4 : 0.45))
-        default: ("○ belum", p.soft)
+        let (txt, fill): (Text, Color) = switch item.status {
+        case "selesai": (Text("✓ selesai"), Color(hex: 0x7BD389, alpha: p.isAnime ? 0.45 : 0.5))
+        case "berjalan": (Text("● jalan"), p.accent.opacity(p.isAnime ? 0.6 : 0.45))
+        case "menunggu-pr": (Text("⇡ tunggu PR"), StatusColor.waitPR.opacity(p.isAnime ? 0.6 : 0.42))
+        case "review": (Text("◐ review"), Color(hex: 0x8AB4FF, alpha: p.isAnime ? 0.5 : 0.55))
+        case "revisi": (Text("↻ revisi"), RevisiColor.classic.opacity(p.isAnime ? 0.6 : 0.55))
+        case "hold": (Text(Image(systemName: "pause.fill")).font(.system(size: 7.5, weight: .heavy)) + Text(" hold"),
+                      StatusColor.hold.opacity(p.isAnime ? 0.5 : 0.6))
+        case "dibatalkan": (Text("✖ batal"), Color(hex: 0xC9A3A8, alpha: p.isAnime ? 0.4 : 0.45))
+        default: (Text("○ belum"), p.soft)
         }
-        return Text(txt).font(Theme.font(10, .bold)).foregroundStyle(p.ink)
+        return txt.font(Theme.font(10, .bold)).foregroundStyle(p.ink)
+            .lineLimit(1).minimumScaleFactor(0.8)
             .padding(.horizontal, 6).padding(.vertical, 2)
             .background(Capsule().fill(fill))
+            .help(StatusColor.label(item.status))
     }
 
     private var comic: some View {
         let (txt, fill, tilt): (String, Color, Double) = switch item.status {
         case "selesai": ("BERES!", Comic.cyan, -3)
         case "berjalan": ("JALAN!", Comic.red, 2)
+        case "menunggu-pr": ("TUNGGU PR", StatusColor.waitPRComic, -2)
         case "review": ("REVIEW", Comic.yellow, -2)
         case "revisi": ("REVISI!", RevisiColor.comic, 3)
+        case "hold": ("❚❚ HOLD", StatusColor.holdComic, 2)
         case "dibatalkan": ("BATAL!", Color(hex: 0xBDBDBD), -4)
         default: ("BELUM", Color.white, 0)
         }
-        return Text(txt).font(Comic.title(11))
-            .foregroundStyle(item.isRunning ? .white : Comic.ink)
+        return Text(txt).font(Comic.title(11)).lineLimit(1).minimumScaleFactor(0.8)
+            .foregroundStyle(item.isRunning || item.isWaitingPR ? .white : Comic.ink)
             .padding(.horizontal, 5)
             .background(fill)
             .overlay(Rectangle().strokeBorder(Comic.ink, lineWidth: 1.5))
             .rotationEffect(.degrees(tilt))
+    }
+}
+
+/// Warna status menunggu PR (indigo) dan hold (oranye pucat keabu-abuan), dipakai chip dan popup detail.
+enum StatusColor {
+    static let waitPR = Color(hex: 0x7C6CF2)
+    static let waitPRComic = Color(hex: 0x6A4DE8)
+    static let hold = Color(hex: 0xD8B48A)
+    static let holdComic = Color(hex: 0xE9D3B4)
+
+    static func label(_ status: String) -> String {
+        switch status {
+        case "berjalan": return "Berjalan"
+        case "menunggu-pr": return "Menunggu PR"
+        case "review": return "Review"
+        case "revisi": return "Revisi"
+        case "hold": return "Hold"
+        case "selesai": return "Selesai"
+        case "dibatalkan": return "Batal"
+        default: return "Belum"
+        }
     }
 }
 
@@ -205,10 +273,14 @@ final class AuditStore: ObservableObject {
                     .flatMap { $0.isEmpty ? nil : $0 },
                 history: ((d["history"] as? [[String: Any]]) ?? []).compactMap { h in
                     guard let at = CalendarBridge.parseDate(h["at"]), let k = Self.str(h["kind"]) else { return nil }
-                    return AuditEvent(at: at, kind: k.lowercased(), note: Self.str(h["note"]).flatMap { $0.isEmpty ? nil : $0 })
+                    return AuditEvent(at: at, kind: k.lowercased(), note: Self.str(h["note"]).flatMap { $0.isEmpty ? nil : $0 },
+                                      to: Self.str(h["to"])?.lowercased())
                 },
                 createdAt: CalendarBridge.parseDate(d["createdAt"]),
-                cancelledAtRaw: CalendarBridge.parseDate(d["cancelledAt"]))
+                cancelledAtRaw: CalendarBridge.parseDate(d["cancelledAt"]),
+                holdFrom: Self.str(d["holdFrom"])?.lowercased(),
+                holdReason: Self.str(d["holdReason"]).flatMap { $0.isEmpty ? nil : $0 },
+                heldAt: CalendarBridge.parseDate(d["heldAt"]))
         }
         let seen = url == Self.fileURL ? AuditSeen.firstSeen(ids: items.map(\.id)) : [:]
         for i in items.indices { items[i].firstSeen = seen[items[i].id] }
@@ -253,12 +325,17 @@ struct AuditWidget: View {
     var filter: AuditFilter { AuditFilter(rawValue: filterRaw) ?? .semua }
     /// Tugas untuk tanggal yang dipilih (lihat AuditStore.items(on:)).
     var dayItems: [AuditItem] { store.items(on: day.day) }
-    var shownItems: [AuditItem] { dayItems.filter(filter.matches) }
+    /// Urut menurut status (lihat `statusRank`), lalu urutan di audit.json.
+    var shownItems: [AuditItem] {
+        dayItems.enumerated().filter { filter.matches($0.element) }
+            .sorted { ($0.element.statusRank, $0.offset) < ($1.element.statusRank, $1.offset) }
+            .map(\.element)
+    }
     func count(_ f: AuditFilter) -> Int { dayItems.filter(f.matches).count }
     var dayDone: Int { dayItems.filter(\.isDone).count }
     var dayCancelled: Int { dayItems.filter(\.isCancelled).count }
-    /// Chip filter yang tampil: "Batal" hanya kalau ada item batal.
-    var filterCases: [AuditFilter] { AuditFilter.allCases.filter { $0 != .batal || count(.batal) > 0 || filter == .batal } }
+    /// Chip filter yang tampil: "Menunggu PR", "Hold", dan "Batal" hanya kalau ada itemnya.
+    var filterCases: [AuditFilter] { AuditFilter.allCases.filter { !$0.optional || count($0) > 0 || filter == $0 } }
     var doneLabel: String { "\(dayDone)/\(dayItems.count) selesai" + (dayCancelled > 0 ? " · \(dayCancelled) batal" : "") }
     /// Kotak "sedang digarap" hanya di tampilan hari ini.
     var runningShown: [AuditItem] { day.isToday ? store.running : [] }
@@ -475,7 +552,7 @@ struct AuditWidget: View {
                 }
                 .buttonStyle(.plain)
                 .pointingHand()
-                .help(f == .aktif ? "Berjalan, review, dan revisi" : "Tampilkan \(f.label.lowercased())")
+                .help(f.help)
             }
             Spacer(minLength: 0)
         }
@@ -520,7 +597,8 @@ struct AuditWidget: View {
     /// Detail kecil di bawah judul tugas; "↻N" diwarnai kalau tugas direvisi lebih dari sekali.
     func extraText(_ it: AuditItem, revColor: Color) -> Text? {
         let prText = AuditDetail.prNumbers(it.pr).isEmpty ? it.pr.map { "PR \($0)" } : nil   // nomor PR tampil sebagai chip
-        let extra = [it.scale.isEmpty ? nil : it.scale, prText, it.note].compactMap { $0 }
+        let hold = it.isHold ? "⏸︎ " + (it.holdNote ?? "hold") : nil
+        let extra = [hold, it.scale.isEmpty ? nil : it.scale, prText, it.note].compactMap { $0 }
         let rev: Text? = it.revisions > 1 ? Text("↻\(it.revisions)").foregroundStyle(revColor).bold() : nil
         switch (rev, extra.isEmpty) {
         case (nil, true): return nil
@@ -531,7 +609,7 @@ struct AuditWidget: View {
     }
 
     private enum Col {
-        static let num: CGFloat = 24, area: CGFloat = 54, prio: CGFloat = 48, est: CGFloat = 30, pr: CGFloat = 58, status: CGFloat = 62
+        static let num: CGFloat = 24, area: CGFloat = 54, prio: CGFloat = 48, est: CGFloat = 30, pr: CGFloat = 58, status: CGFloat = 76
     }
 
     private var headerClassic: some View {
@@ -591,7 +669,7 @@ struct AuditWidget: View {
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(rowFill(it)))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
             .strokeBorder(p.accent.opacity(selected ? 0.85 : 0), lineWidth: 1.5))
-        .opacity(it.isClosed && !selected && hovered != it.id ? (it.isCancelled ? 0.5 : 0.6) : 1)
+        .opacity((it.isClosed || it.isHold) && !selected && hovered != it.id ? (it.isCancelled ? 0.5 : 0.6) : 1)
     }
 
     func prioColor(_ prio: String) -> Color { AuditPrio.color(prio, comic: p.isComic) }
@@ -673,7 +751,7 @@ extension AuditWidget {
                 }
                 .buttonStyle(.plain)
                 .pointingHand()
-                .help(f == .aktif ? "Berjalan, review, dan revisi" : "Tampilkan \(f.label.lowercased())")
+                .help(f.help)
             }
             Spacer(minLength: 0)
         }
@@ -776,6 +854,6 @@ extension AuditWidget {
         .background(comicRowFill(it))
         .overlay(Rectangle().frame(height: 1).foregroundStyle(Comic.ink.opacity(0.35)), alignment: .bottom)
         .overlay(Rectangle().strokeBorder(Comic.ink, lineWidth: selected ? 2 : 0))
-        .opacity(it.isClosed && !selected && hovered != it.id ? (it.isCancelled ? 0.45 : 0.55) : 1)
+        .opacity((it.isClosed || it.isHold) && !selected && hovered != it.id ? (it.isCancelled ? 0.45 : 0.55) : 1)
     }
 }

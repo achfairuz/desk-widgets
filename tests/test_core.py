@@ -166,6 +166,165 @@ class CLITest(DataDirTest):
         self.assertEqual(rc, 1)
         self.assertIn("deskctl: tugas id '77' tidak ada di audit.json", err)
 
+    def item(self, iid):
+        return [i for i in self.read_json("audit.json")["items"] if i["id"] == iid][0]
+
+    def events(self):
+        return {e["key"]: e for e in self.read_json("schedule.json")["events"]}
+
+    def test_waitpr_then_review(self):
+        self.init_audit()
+        self.assertEqual(self.run_cli("audit", "start", "1")[0], 0)
+        rc, out, err = self.run_cli("audit", "waitpr", "1", "kode beres, tinggal buka PR")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("audit #1: menunggu PR (kode beres, tinggal buka PR)", out)
+        self.assertIn("timer: reset", out)
+        it = self.item("1")
+        self.assertEqual(it["status"], "menunggu-pr")
+        self.assertEqual(it["history"][-1], {"at": it["history"][-1]["at"], "kind": "menunggu-pr",
+                                             "note": "kode beres, tinggal buka PR"})
+        self.assertEqual(self.read_json("timer-state.json")["state"], "idle")
+        ev = self.events()["audit-1"]
+        self.assertLessEqual(core.parse_iso(ev["end"]), core.parse_iso(core.now_iso()) + core.datetime.timedelta(minutes=1))
+        rc, out, err = self.run_cli("audit", "list")
+        self.assertIn("menunggu-pr", out)
+        # review from menunggu-pr still works and only adds the review marker
+        rc, out, err = self.run_cli("audit", "review", "1", "#9")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("audit #1: review (PR my-app#9)", out)
+        self.assertEqual(self.item("1")["status"], "review")
+        self.assertIn("review-1-1", self.events())
+        rc, out, err = self.run_cli("audit", "waitpr")
+        self.assertEqual(rc, 2)
+        self.assertIn("pakai: deskctl audit waitpr <id> [catatan]", err)
+
+    def test_hold_resume_timer_history(self):
+        self.init_audit()
+        self.run_cli("audit", "start", "1")
+        run_end = self.events()["audit-1"]["end"]
+        rc, out, err = self.run_cli("audit", "hold", "1", "laptop berat")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("audit #1: hold (dari berjalan): laptop berat", out)
+        self.assertIn("timer: dijeda", out)
+        it = self.item("1")
+        self.assertEqual((it["status"], it["holdFrom"], it["holdReason"]), ("hold", "berjalan", "laptop berat"))
+        self.assertEqual({k: it["history"][-1][k] for k in ("kind", "note", "from")},
+                         {"kind": "hold", "note": "laptop berat", "from": "berjalan"})
+        st = self.read_json("timer-state.json")
+        self.assertEqual((st["state"], st["label"]), ("paused", "#1 Write the guide"))
+        self.assertGreater(it["holdTimerSec"], 29 * 60)
+        # the audit event of today ended now (30 min estimate -> it was ending later), no new event for hold
+        evs = self.events()
+        self.assertLess(core.parse_iso(evs["audit-1"]["end"]), core.parse_iso(run_end))
+        self.assertEqual(sorted(evs), ["audit-1"])
+        rc, out, err = self.run_cli("audit", "hold", "1")
+        self.assertEqual(rc, 1)
+        self.assertIn("sudah hold", err)
+        rc, out, err = self.run_cli("audit", "resume", "1")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("audit #1: lanjut, status berjalan (hold: laptop berat)", out)
+        it = self.item("1")
+        self.assertEqual(it["status"], "berjalan")
+        for k in ("holdFrom", "holdReason", "heldAt", "holdTimerSec"):
+            self.assertNotIn(k, it)
+        self.assertEqual({k: it["history"][-1][k] for k in ("kind", "to")}, {"kind": "lanjut", "to": "berjalan"})
+        st = self.read_json("timer-state.json")
+        self.assertEqual((st["state"], st["label"]), ("running", "#1 Write the guide"))
+        self.assertLessEqual(st["remainingSec"], 30 * 60)
+        self.assertEqual(it["calKey"], "audit-1-1")
+        self.assertIn("audit-1-1", self.events())
+        # done ends the resumed event (calKey), not the first one again
+        first_end = self.events()["audit-1"]["end"]
+        self.run_cli("audit", "done", "1")
+        evs = self.events()
+        self.assertEqual(evs["audit-1"]["end"], first_end)
+        self.assertNotIn("calKey", self.item("1"))
+        rc, out, err = self.run_cli("audit", "resume", "1")
+        self.assertEqual(rc, 1)
+        self.assertIn("tidak sedang hold", err)
+
+    def test_hold_from_review_resumes_review(self):
+        self.init_audit()
+        core.timer_command("start", "5", "Other task")
+        rc, out, err = self.run_cli("audit", "hold", "2")
+        self.assertEqual(rc, 0, err)
+        self.assertNotIn("timer", out)
+        self.assertEqual(self.read_json("timer-state.json")["label"], "Other task")
+        rc, out, err = self.run_cli("audit", "resume", "2")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.item("2")["status"], "review")
+        self.assertEqual(self.read_json("timer-state.json")["state"], "running")
+        # hold -> done does not reset a timer that belongs to another task
+        self.run_cli("audit", "hold", "2")
+        rc, out, err = self.run_cli("audit", "done", "2")
+        self.assertNotIn("timer: reset", out)
+        self.assertEqual(self.read_json("timer-state.json")["label"], "Other task")
+        rc, out, err = self.run_cli("audit", "hold", "2")
+        self.assertEqual(rc, 1)
+
+    def test_old_data_without_new_fields(self):
+        self.init_audit()
+        d = self.read_json("audit.json")
+        d["items"][0]["status"] = "hold"   # hold without holdFrom (hand-edited / older writer)
+        self.write_json("audit.json", d)
+        rc, out, err = self.run_cli("audit", "resume", "1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.item("1")["status"], "berjalan")
+
+    def notes_today(self):
+        p = os.path.join(self.home, "notes", core.today_str() + ".txt")
+        return open(p, encoding="utf-8").read().splitlines() if os.path.exists(p) else []
+
+    def test_status_changes_logged_to_notes(self):
+        self.init_audit()
+        self.run_cli("note", "manual line")
+        long_task = "A" * 80
+        self.run_cli("audit", "add", "Web", long_task, "Rendah", "15")
+        for args in (("start", "1"), ("waitpr", "1", "ready"), ("review", "1", "#817"), ("revise", "1", "fix copy"),
+                     ("hold", "1", "laptop berat"), ("resume", "1"), ("done", "1", "#817"), ("cancel", "3", "dropped")):
+            rc, out, err = self.run_cli("audit", *args)
+            self.assertEqual(rc, 0, err)
+        self.run_cli("notify", "Deploy beres", "isi", "--item", "1")
+        self.run_cli("notify", "Deploy beres", "isi", "--item", "1")   # identical line in a row -> once
+        lines = [l[6:] for l in self.notes_today()]
+        self.assertEqual(lines, [
+            "manual line",
+            "#3 \u2192 Ditambahkan \u00b7 Rendah, 15 menit \u2014 " + "A" * 59 + "\u2026",
+            "#1 \u2192 Berjalan \u2014 Write the guide",
+            "#1 \u2192 Menunggu PR \u00b7 ready \u2014 Write the guide",
+            "#1 \u2192 Review \u00b7 my-app#817 \u2014 Write the guide",
+            "#1 \u2192 Revisi ke-1 \u00b7 fix copy \u2014 Write the guide",
+            "#1 \u2192 Hold \u00b7 laptop berat \u2014 Write the guide",
+            "#1 \u2192 Lanjut (revisi) \u2014 Write the guide",
+            "#1 \u2192 Selesai \u00b7 my-app#817 \u2014 Write the guide",
+            "#3 \u2192 Batal \u00b7 dropped \u2014 " + "A" * 59 + "\u2026",
+            "PM: Deploy beres (#1)",
+        ])
+        self.assertRegex(self.notes_today()[1], r"^\d{2}:\d{2} #3")
+
+    def test_autolog_can_be_turned_off(self):
+        self.init_audit()
+        c = self.read_json("config.json")
+        c["notes"] = {"autoLog": False}
+        self.write_json("config.json", c)
+        self.run_cli("audit", "start", "1")
+        self.run_cli("notify", "x")
+        self.assertEqual(self.notes_today(), [])
+        rc, out, err = self.run_cli("config", "set", "notes.autoLog", "true")
+        self.assertEqual(rc, 0, err)
+        self.run_cli("audit", "hold", "1")
+        self.assertEqual(len(self.notes_today()), 1)
+
+    def test_autolog_keeps_editor_text(self):
+        # a web/app editor that read the file before the status change still merges its edit with the new line
+        self.init_audit()
+        base = core.notes_get()["text"]
+        core.audit_start("1", wait=False)
+        r = core.notes_save(core.today_str(), base + "typed in editor\n", baseline=base)
+        self.assertNotIn("conflictBackup", r)
+        self.assertIn("typed in editor", r["text"])
+        self.assertIn("\u2192 Berjalan", r["text"])
+
     def test_hook_cli_silent(self):
         rc, out, err = self.run_cli("hook", stdin=b'{"hook_event_name":"Notification","message":"x"}')
         self.assertEqual((rc, out), (0, ""))
