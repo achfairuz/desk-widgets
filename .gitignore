@@ -16,6 +16,10 @@ config.json
 pm-messages.json
 pm-hook-event.json
 prompt-history.json
+timer-command.json
+timer-state.json
+schedule.json
+serve-token
 prompt-images/
 notes/
 *.log
@@ -25,3 +29,7 @@ notes/
 .vscode/
 .idea/
 *.swp
+
+# Python
+__pycache__/
+*.pyc

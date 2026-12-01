@@ -1,0 +1,1438 @@
+"""Shared data layer for deskctl and the web server.
+
+Every file format here is a contract with the macOS app (Sources/*.swift): audit.json, notes/<date>.txt,
+pm-messages.json, prompt-history.json, pm-hook-event.json, timer-command.json, calendar-queue/, config.json.
+Both the CLI and the HTTP server call the functions in this module, so the semantics stay identical.
+
+Functions that change data return a Result with the lines the CLI prints (out → stdout, err → stderr).
+Errors raise DeskError; the CLI prints "deskctl: <message>" and exits with its code.
+"""
+
+import contextlib
+import datetime
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import uuid
+
+# ---------------------------------------------------------------------------------------------------------
+# Errors and results
+
+
+class DeskError(Exception):
+    """A user-facing error. `code` is the CLI exit status (2 = usage)."""
+
+    def __init__(self, message, code=1):
+        Exception.__init__(self, message)
+        self.message = message
+        self.code = code
+
+
+class Result(object):
+    def __init__(self):
+        self.out = []
+        self.err = []
+        self.data = {}
+
+    def say(self, line):
+        self.out.append(line)
+
+    def warn(self, line):
+        self.err.append(line)
+
+    def extend(self, other):
+        self.out.extend(other.out)
+        self.err.extend(other.err)
+
+    def as_dict(self):
+        d = dict(self.data)
+        d["log"] = list(self.out)
+        if self.err:
+            d["warnings"] = list(self.err)
+        return d
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Paths
+
+
+def platform_name(plat=None):
+    """"darwin", "windows" or "linux" (anything else is treated like linux)."""
+    p = plat or sys.platform
+    if p == "darwin":
+        return "darwin"
+    if p.startswith("win") or p == "cygwin":
+        return "windows"
+    return "linux"
+
+
+def default_data_dir(plat=None, env=None, home=None):
+    """Data folder when DESKWIDGETS_HOME is not set.
+
+    macOS: ~/Library/Application Support/DeskWidgets (unchanged, shared with the app)
+    Linux: $XDG_DATA_HOME/deskwidgets or ~/.local/share/deskwidgets
+    Windows: %APPDATA%\\DeskWidgets (fallback ~/AppData/Roaming/DeskWidgets)
+    """
+    env = os.environ if env is None else env
+    home = home or os.path.expanduser("~")
+    p = platform_name(plat)
+    if p == "darwin":
+        return os.path.join(home, "Library", "Application Support", "DeskWidgets")
+    if p == "windows":
+        base = env.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
+        return os.path.join(base, "DeskWidgets")
+    base = env.get("XDG_DATA_HOME") or os.path.join(home, ".local", "share")
+    return os.path.join(base, "deskwidgets")
+
+
+def data_dir(plat=None, env=None, home=None):
+    env = os.environ if env is None else env
+    h = env.get("DESKWIDGETS_HOME")
+    if h:
+        return os.path.expanduser(h)
+    return default_data_dir(plat, env, home)
+
+
+def path(*parts):
+    return os.path.join(data_dir(), *parts)
+
+
+def ensure_dir():
+    d = data_dir()
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Time
+
+
+def now_iso():
+    return datetime.datetime.now().astimezone().replace(microsecond=0).isoformat()
+
+
+def utc_iso(dt=None):
+    """ISO 8601 in UTC without fractions ("2026-12-01T06:00:00Z") — the format Swift's .iso8601 decodes."""
+    dt = dt or datetime.datetime.now(datetime.timezone.utc)
+    return dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_iso(s):
+    """ISO 8601 → aware datetime (local tz when naive); None when invalid. Accepts a trailing "Z"."""
+    if not isinstance(s, str) or not s:
+        return None
+    t = s.strip()
+    if t.endswith("Z") or t.endswith("z"):
+        t = t[:-1] + "+00:00"
+    # Python 3.9 fromisoformat does not accept fractions other than 3 or 6 digits.
+    m = re.match(r"^(.*T\d\d:\d\d:\d\d)\.(\d+)(.*)$", t)
+    if m:
+        t = m.group(1) + "." + (m.group(2) + "000000")[:6] + m.group(3)
+    try:
+        dt = datetime.datetime.fromisoformat(t)
+    except ValueError:
+        return None
+    return dt.astimezone() if dt.tzinfo else dt.astimezone()
+
+
+def today_str():
+    return datetime.datetime.now().strftime("%Y-%m-%d")
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Files and locking
+
+_tlock = threading.RLock()
+
+try:  # POSIX
+    import fcntl as _fcntl  # noqa: E402
+except ImportError:  # Windows
+    _fcntl = None
+try:
+    import msvcrt as _msvcrt  # noqa: E402
+except ImportError:
+    _msvcrt = None
+
+
+@contextlib.contextmanager
+def locked():
+    """Serialize read-modify-write of data files between threads and between deskctl processes."""
+    with _tlock:
+        d = ensure_dir()
+        fh = None
+        try:
+            fh = open(os.path.join(d, ".deskctl.lock"), "a+")
+            if _fcntl is not None:
+                _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+            elif _msvcrt is not None:
+                fh.seek(0)
+                for _ in range(100):
+                    try:
+                        _msvcrt.locking(fh.fileno(), _msvcrt.LK_NBLCK, 1)
+                        break
+                    except OSError:
+                        time.sleep(0.05)
+        except OSError:
+            pass
+        try:
+            yield
+        finally:
+            if fh is not None:
+                try:
+                    if _fcntl is not None:
+                        _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+                    elif _msvcrt is not None:
+                        fh.seek(0)
+                        _msvcrt.locking(fh.fileno(), _msvcrt.LK_UNLCK, 1)
+                except OSError:
+                    pass
+                fh.close()
+
+
+def _replace(tmp, dest):
+    # Windows: os.replace fails while another process has the file open; retry briefly.
+    for i in range(20):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            if i == 19:
+                raise
+            time.sleep(0.05)
+
+
+def write_text_atomic(p, text, suffix=".txt"):
+    d = os.path.dirname(p)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=suffix)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(text)
+        _replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def write_atomic(p, obj):
+    write_text_atomic(p, json.dumps(obj, ensure_ascii=False, indent=2) + "\n", suffix=".json")
+
+
+def write_bytes_atomic(p, data):
+    d = os.path.dirname(p)
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".tmp-", suffix=".bin")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        _replace(tmp, p)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+        raise
+
+
+def load(p):
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def load_or(p, default):
+    try:
+        return load(p)
+    except (OSError, ValueError):
+        return default
+
+
+def read_text(p):
+    try:
+        with open(p, encoding="utf-8", newline="") as f:
+            return f.read()
+    except FileNotFoundError:
+        return None
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Config (same rules as Sources/Config.swift)
+
+WIDGETS = ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog", "herdr", "emulator"]
+NEW_WIDGETS = ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog", "herdr"]
+DEFAULT_TEMPLATES = [{"label": "Status?", "text": "Status?"}, {"label": "Mulai item ini", "text": "Mulai item ini"},
+                     {"label": "Tandai selesai", "text": "Tandai selesai"}, {"label": "Buka PR", "text": "Buka PR"},
+                     {"label": "Merge aja", "text": "merge aja"}]
+DEFAULT_PREFIX = "[Widget Audit #{item}]"
+BACKENDS = ("herdr", "tmux", "terminal", "clipboard")
+
+
+def config_path():
+    return path("config.json")
+
+
+def _exe(paths):
+    return next((p for p in paths if os.access(p, os.X_OK)), None)
+
+
+def detect_backend(plat=None):
+    home = os.path.expanduser("~")
+    p = platform_name(plat)
+    if p == "windows":
+        return "tmux" if shutil.which("wsl") and os.environ.get("DESKWIDGETS_WSL_TMUX") == "1" else "clipboard"
+    if _exe([home + "/.local/bin/herdr", "/opt/homebrew/bin/herdr", "/usr/local/bin/herdr"]):
+        return "herdr"
+    if _exe(["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]) or shutil.which("tmux"):
+        return "tmux"
+    return "terminal" if p == "darwin" else "clipboard"
+
+
+def new_install_config():
+    return {"version": 2, "repos": [], "terminal": {"backend": detect_backend(), "target": ""},
+            "widgets": {"enabled": list(NEW_WIDGETS)}}
+
+
+def load_config():
+    p = config_path()
+    try:
+        c = load(p)
+        if not isinstance(c, dict):
+            raise ValueError
+    except FileNotFoundError:
+        ensure_dir()
+        c = new_install_config()
+        write_atomic(p, c)
+    except Exception:
+        raise DeskError("config.json tidak valid: %s" % p)
+    c.setdefault("repos", [])
+    return c
+
+
+def save_config(c):
+    write_atomic(config_path(), c)
+
+
+def norm_widget(w):
+    l = w.lower()
+    if l in ("timeline", "jadwal", "schedule"):
+        return "schedule"
+    if l in ("pmdialog", "pm-dialog", "dialog"):
+        return "pmDialog"
+    if l in ("kalender", "calendar"):
+        return "calendar"
+    if l in ("catatan", "notes"):
+        return "notes"
+    return w
+
+
+def repos(c):
+    # [{"owner","name","label"}] with owner filled (old repos without owner use "org").
+    out = []
+    for r in c.get("repos", []):
+        if not isinstance(r, dict) or not str(r.get("name", "")).strip():
+            continue
+        name = str(r["name"]).strip()
+        owner = str(r.get("owner") or c.get("org") or "").strip()
+        if "/" in name:
+            owner, name = name.split("/", 1)
+        out.append({"owner": owner, "name": name, "label": str(r.get("label") or name).strip()})
+    return out
+
+
+def eff(c):
+    # Effective values (same as the app): an old config without "version" = old install.
+    legacy = "version" not in c
+    t = c.get("terminal") if isinstance(c.get("terminal"), dict) else {}
+    w = (c.get("widgets") or {}).get("enabled") if isinstance(c.get("widgets"), dict) else None
+    p = c.get("prompt") if isinstance(c.get("prompt"), dict) else {}
+    rs = repos(c)
+    d = c.get("default") or (rs[0]["name"] if rs else "")
+    for r in rs:
+        if d.lower() in (r["name"].lower(), r["label"].lower()):
+            d = r["name"]
+    return {
+        "legacy": legacy,
+        "backend": (t.get("backend") or "herdr").lower(),
+        "target": t.get("target") or "",
+        "app": t.get("app") or "Terminal",
+        "widgets": [norm_widget(x) for x in w] if isinstance(w, list) else (list(WIDGETS) if legacy else list(NEW_WIDGETS)),
+        "prefix": p.get("prefix", DEFAULT_PREFIX),
+        "templates": p.get("templates") if isinstance(p.get("templates"), list) else DEFAULT_TEMPLATES,
+        "calendar": ((c.get("calendar") or {}).get("name") or "Audit UI"),
+        "repos": rs, "default": d,
+        "pm": c.get("pm") if isinstance(c.get("pm"), dict) else {},
+    }
+
+
+def find_repo(c, s):
+    rs = repos(c)
+    l = s.lower()
+    if "/" in l:
+        return next((r for r in rs if (r["owner"] + "/" + r["name"]).lower() == l), None)
+    return next((r for r in rs if r["label"].lower() == l), None) or next((r for r in rs if r["name"].lower() == l), None)
+
+
+def resolve_repo(c, s):
+    r = find_repo(c, s)
+    if not r:
+        return s
+    dup = sum(1 for x in repos(c) if x["name"].lower() == r["name"].lower()) > 1
+    return (r["owner"] + "/" + r["name"]) if dup else r["name"]
+
+
+def normalize_pr(s, c=None):
+    # "#809" -> "<default>#809"; "app#809" -> repo name; "org/repo#5" kept; URLs and other text untouched.
+    c = c if c is not None else load_config()
+    default = eff(c)["default"]
+
+    def sub(m):
+        repo = resolve_repo(c, m.group(1)) if m.group(1) else default
+        return ("%s#%s" % (repo, m.group(2))) if repo else ("#" + m.group(2))
+    return re.sub(r"(?<![\w/])(?:([A-Za-z][\w.-]*(?:/[\w.-]+)?)#|#)(\d{1,7})\b", sub, s)
+
+
+def pr_url(c, key):
+    # "<repo>#<n>" -> GitHub PR URL (owner from the per-repo config).
+    if "#" not in key:
+        return None
+    repo, n = key.rsplit("#", 1)
+    default = eff(c)["default"]
+    r = find_repo(c, repo) if repo else (find_repo(c, default) if default else None)
+    if r:
+        return "https://github.com/%s/%s/pull/%s" % (r["owner"], r["name"], n)
+    if "/" in repo:
+        return "https://github.com/%s/pull/%s" % (repo, n)
+    return ("https://github.com/%s/%s/pull/%s" % (c["org"], repo, n)) if c.get("org") and repo else None
+
+
+def pr_keys(text, c):
+    """PR references in free text → keys "<repo>#<n>" (port of AuditDetail.prNumbers)."""
+    if not text:
+        return []
+    out = []
+
+    def add(k):
+        if k not in out:
+            out.append(k)
+    consumed = []
+    for m in re.finditer(r"github\.com/([^/\s]+)/([^/\s]+)/pull/(\d{1,7})", text):
+        full = "%s/%s" % (m.group(1), m.group(2))
+        repo = resolve_repo(c, full) if find_repo(c, full) else full
+        add("%s#%s" % (repo, m.group(3)))
+        consumed.append(m.span())
+    default = eff(c)["default"]
+    for m in re.finditer(r"(?:([A-Za-z][A-Za-z0-9_.-]*(?:/[A-Za-z0-9_.-]+)?)#|#|\b)(\d{1,7})\b", text):
+        a, b = m.span()
+        if any(a < y and x < b for x, y in consumed):
+            continue
+        repo = resolve_repo(c, m.group(1)) if m.group(1) else default
+        add("%s#%s" % (repo, m.group(2)))
+    return out
+
+
+def pr_chip(c, key):
+    if "#" in key:
+        repo, n = key.rsplit("#", 1)
+    else:
+        repo, n = eff(c)["default"], key
+    r = find_repo(c, repo) if repo else None
+    label = ("%s #%s" % (r["label"] if r else repo, n)) if repo else "#" + n
+    url = pr_url(c, "%s#%s" % (repo, n)) if repo else None
+    return {"key": key, "label": label, "url": url}
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Timer (timer-command.json is read by the macOS app; timer-state.json is the shared state for the web UI)
+
+TIMER_DEFAULT_SEC = 25 * 60
+
+
+def _num(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v)
+        except ValueError:
+            return None
+    return None
+
+
+def timer_state():
+    """Current timer state, with the remaining time computed for "now"."""
+    s = load_or(path("timer-state.json"), {})
+    if not isinstance(s, dict):
+        s = {}
+    total = _num(s.get("totalSec")) or TIMER_DEFAULT_SEC
+    state = s.get("state") if s.get("state") in ("running", "paused", "idle") else "idle"
+    remaining = _num(s.get("remainingSec"))
+    remaining = total if remaining is None else remaining
+    ends = parse_iso(s.get("endsAt")) if state == "running" else None
+    finished = False
+    if state == "running" and ends:
+        remaining = max(0.0, (ends - datetime.datetime.now().astimezone()).total_seconds())
+        if remaining <= 0:
+            state, finished = "finished", True
+    return {"state": state, "totalSec": total, "remainingSec": remaining, "label": s.get("label") or None,
+            "endsAt": s.get("endsAt") if state == "running" else None, "finished": finished,
+            "seq": s.get("seq"), "updatedAt": s.get("updatedAt")}
+
+
+def _apply_timer(cur, action, minutes, label):
+    now = datetime.datetime.now().astimezone()
+    total = cur["totalSec"]
+    remaining = cur["remainingSec"]
+    state = cur["state"]
+    lab = cur["label"]
+    m = _num(minutes)
+    if action == "reset":
+        state = "idle"
+        remaining = total
+        if m and m > 0:
+            total = remaining = min(m, 600) * 60
+        lab = None
+    elif action == "pause":
+        if state == "running":
+            state = "paused"
+    else:  # start
+        if m and m > 0:
+            total = remaining = min(m, 600) * 60
+        lab = label or None
+        if remaining <= 0 or state == "finished":
+            remaining = total
+        state = "running"
+    st = {"state": state, "totalSec": total, "remainingSec": round(remaining, 3), "label": lab,
+          "updatedAt": now_iso()}
+    if state == "running":
+        st["endsAt"] = (now + datetime.timedelta(seconds=remaining)).isoformat()
+    return st
+
+
+def timer_command(action, minutes="", label=""):
+    """Same file as before (timer-command.json for the macOS app) + timer-state.json for the web UI."""
+    if action not in ("start", "pause", "reset"):
+        raise DeskError("aksi timer tidak dikenal: %s" % action, 2)
+    with locked():
+        cmd = {"seq": int(time.time() * 1000), "action": action}
+        if minutes not in ("", None):
+            ms = str(minutes)
+            try:
+                cmd["minutes"] = float(ms) if "." in ms else int(ms)
+            except ValueError:
+                raise DeskError("menit harus angka", 2)
+        if label:
+            cmd["label"] = label
+        write_atomic(path("timer-command.json"), cmd)
+        st = _apply_timer(timer_state(), action, cmd.get("minutes"), label)
+        st["seq"] = cmd["seq"]
+        write_atomic(path("timer-state.json"), st)
+    return timer_state()
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Calendar / schedule
+#
+# macOS: commands go to calendar-queue/ and the app writes them to Calendar (EventKit), as before.
+# Every command is also applied to schedule.json, the local schedule that the web UI shows on every OS.
+
+
+def _schedule_load():
+    d = load_or(path("schedule.json"), {})
+    ev = d.get("events") if isinstance(d, dict) else None
+    return [e for e in ev if isinstance(e, dict) and e.get("key")] if isinstance(ev, list) else []
+
+
+def _schedule_save(events):
+    limit = datetime.datetime.now().astimezone() - datetime.timedelta(days=45)
+    keep = [e for e in events if (parse_iso(e.get("end")) or parse_iso(e.get("start")) or limit) >= limit]
+    keep.sort(key=lambda e: e.get("start") or "")
+    write_atomic(path("schedule.json"), {"events": keep})
+
+
+def schedule_apply(cmd):
+    """Apply one calendar command to schedule.json; returns a result dict like the app's."""
+    op = str(cmd.get("op") or "").lower()
+    key = cmd.get("key")
+    with locked():
+        events = _schedule_load()
+        cur = next((e for e in events if e.get("key") == key), None) if key else None
+        if op == "add":
+            title = cmd.get("title")
+            if not title:
+                return {"ok": False, "error": "title kosong"}
+            if cur and cmd.get("ifMissing"):
+                return {"ok": True, "op": "add", "key": key, "note": "acara sudah ada, dibiarkan"}
+            start = parse_iso(cmd.get("start")) or datetime.datetime.now().astimezone()
+            end = parse_iso(cmd.get("end"))
+            if end:
+                end = max(end, start + datetime.timedelta(minutes=1))
+            else:
+                end = start + datetime.timedelta(minutes=max(1.0, _num(cmd.get("minutes")) or 30))
+            if not key:
+                key = "sched-" + uuid.uuid4().hex[:10]
+            ev = cur if cur is not None else {"key": key}
+            ev.update({"title": title, "kind": str(cmd.get("kind") or "audit").lower(),
+                       "start": start.replace(microsecond=0).isoformat(), "end": end.replace(microsecond=0).isoformat()})
+            if isinstance(cmd.get("notes"), str):
+                ev["notes"] = cmd["notes"]
+            if cur is None:
+                events.append(ev)
+            _schedule_save(events)
+            return {"ok": True, "op": "add", "key": key}
+        if op == "get":
+            if not cur:
+                return {"ok": False, "error": "acara untuk key '%s' tidak ditemukan" % (key or "")}
+            return {"ok": True, "op": "get", "key": key, "title": cur.get("title", ""),
+                    "start": cur.get("start"), "end": cur.get("end")}
+        if op in ("end", "delete"):
+            if not cur:
+                return {"ok": False, "error": "acara untuk key '%s' tidak ditemukan" % (key or "")}
+            if op == "delete":
+                events = [e for e in events if e is not cur]
+            else:
+                start = parse_iso(cur.get("start")) or datetime.datetime.now().astimezone()
+                end = parse_iso(cmd.get("end")) or datetime.datetime.now().astimezone()
+                cur["end"] = max(end, start + datetime.timedelta(minutes=1)).replace(microsecond=0).isoformat()
+            _schedule_save(events)
+            return {"ok": True, "op": op, "key": key}
+        return {"ok": False, "error": "op tidak dikenal: %s" % op}
+
+
+def schedule_events(day=None):
+    """Events of one day (YYYY-MM-DD, default today) from schedule.json, sorted by start."""
+    day = day or today_str()
+    out = []
+    for e in _schedule_load():
+        s, en = parse_iso(e.get("start")), parse_iso(e.get("end"))
+        if not s:
+            continue
+        en = en or s
+        lo = s.astimezone().replace(tzinfo=None)
+        hi = en.astimezone().replace(tzinfo=None)
+        day0 = datetime.datetime.strptime(day, "%Y-%m-%d")
+        day1 = day0 + datetime.timedelta(days=1)
+        if lo < day1 and hi >= day0:
+            out.append(dict(e))
+    out.sort(key=lambda e: parse_iso(e["start"]))
+    return out
+
+
+def _app_running():
+    if platform_name() != "darwin" or not shutil.which("pgrep"):
+        return False
+    try:
+        return subprocess.run(["pgrep", "-x", "DeskWidgets"], stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, timeout=5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def cal_cmd(cmd, res, wait=True):
+    """Send a calendar command: local schedule.json always; on macOS also to the app (Calendar via EventKit).
+
+    `wait`: wait for the app's answer (max DESKWIDGETS_CAL_WAIT seconds, default 8) like the old deskctl.
+    """
+    local = schedule_apply(dict(cmd))
+    if platform_name() != "darwin":
+        if local.get("ok"):
+            msg = "jadwal: %s ok" % local.get("op")
+            if local.get("key"):
+                msg += " key=%s" % local["key"]
+            if local.get("op") == "get":
+                msg += " %s - %s %s" % (local.get("start"), local.get("end"), local.get("title"))
+            if local.get("note"):
+                msg += " (%s)" % local["note"]
+            res.say(msg)
+        else:
+            res.warn("jadwal: GAGAL - %s" % local.get("error"))
+        return
+    q, r = path("calendar-queue"), path("calendar-results")
+    os.makedirs(q, exist_ok=True)
+    os.makedirs(r, exist_ok=True)
+    import random
+    name = "%d-%d-%d.json" % (int(time.time()), os.getpid(), random.randint(0, 32767))
+    write_text_atomic(os.path.join(q, name), json.dumps(cmd, ensure_ascii=False) + "\n", suffix=".tmp")
+    if not _app_running():
+        res.warn("deskctl: Desk Widgets tidak berjalan; perintah kalender diantrikan dan dijalankan saat app dibuka.")
+        return
+    if not wait:
+        return
+    try:
+        limit = float(os.environ.get("DESKWIDGETS_CAL_WAIT", "8"))
+    except ValueError:
+        limit = 8.0
+    rp = os.path.join(r, name)
+    for _ in range(int(limit * 5)):
+        if os.path.isfile(rp):
+            try:
+                rr = load(rp)
+                if rr.get("ok"):
+                    msg = "kalender: %s ok" % rr.get("op")
+                    if rr.get("calendar"):
+                        msg += " (%s / %s)" % (rr.get("calendar"), rr.get("source"))
+                    if rr.get("key"):
+                        msg += " key=%s" % rr["key"]
+                    if rr.get("op") == "get":
+                        msg += " %s - %s %s" % (rr.get("start"), rr.get("end"), rr.get("title"))
+                    res.say(msg)
+                    if rr.get("note"):
+                        res.say("kalender: " + rr["note"])
+                else:
+                    res.warn("kalender: GAGAL - %s" % rr.get("error"))
+            except (OSError, ValueError, AttributeError):
+                pass
+            with contextlib.suppress(OSError):
+                os.remove(rp)
+            return
+        time.sleep(0.2)
+    res.warn("deskctl: belum ada jawaban dari app untuk perintah kalender (%s)." % name)
+
+
+def schedule_add(title, hm, minutes, res=None, wait=True):
+    res = res or Result()
+    if not re.fullmatch(r"[0-9]{1,2}[:.][0-9]{2}", hm or "") or not re.fullmatch(r"[0-9]+", str(minutes)):
+        raise DeskError("pakai: deskctl schedule \"<judul>\" <HH:MM> <menit>", 2)
+    h, m = map(int, hm.replace(".", ":").split(":"))
+    if h > 23 or m > 59:
+        raise DeskError("jam tidak valid: %s" % hm, 2)
+    start = datetime.datetime.now().astimezone().replace(hour=h, minute=m, second=0, microsecond=0)
+    key = "sched-" + start.strftime("%Y%m%d-%H%M") + "-" + str(abs(hash(title)) % 100000)
+    cmd = {"op": "add", "key": key, "title": title, "start": start.isoformat(), "minutes": int(minutes)}
+    cal_cmd(cmd, res, wait)
+    res.data["key"] = key
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Audit (audit.json)
+
+STATUSES = ["belum", "berjalan", "review", "revisi", "selesai", "dibatalkan"]
+
+
+def audit_path():
+    return path("audit.json")
+
+
+def add_history(it, kind, note=""):
+    h = it.get("history")
+    if not isinstance(h, list):
+        h = []
+    e = {"at": now_iso(), "kind": kind}
+    if note:
+        e["note"] = note
+    h.append(e)
+    it["history"] = h
+
+
+def _audit_load():
+    p = audit_path()
+    if not os.path.exists(p):
+        raise DeskError("audit.json belum ada (pakai: deskctl audit init <file.json>)", 2)
+    try:
+        d = load(p)
+    except ValueError:
+        raise DeskError("audit.json tidak valid: %s" % p)
+    if not isinstance(d, dict):
+        raise DeskError("audit.json tidak valid: %s" % p)
+    return d
+
+
+def _find(data, iid):
+    for it in data.get("items", []):
+        if str(it.get("id")) == str(iid):
+            return it
+    raise DeskError("tugas id %r tidak ada di audit.json" % str(iid))
+
+
+def _save_audit(d):
+    d["updatedAt"] = now_iso()
+    write_atomic(audit_path(), d)
+
+
+def audit_read():
+    """audit.json for display: {title, updatedAt, items, exists}; never raises for a missing file."""
+    p = audit_path()
+    if not os.path.exists(p):
+        return {"exists": False, "title": "Audit UI", "items": []}
+    try:
+        d = load(p)
+        if not isinstance(d, dict):
+            raise ValueError
+    except (OSError, ValueError):
+        return {"exists": True, "error": "audit.json tidak valid", "title": "Audit UI", "items": []}
+    items = [i for i in d.get("items", []) if isinstance(i, dict)]
+    return {"exists": True, "title": d.get("title") or "Audit UI", "updatedAt": d.get("updatedAt"), "items": items}
+
+
+def audit_init(src):
+    res = Result()
+    try:
+        data = load(src)
+    except (OSError, ValueError) as e:
+        raise DeskError("tidak bisa membaca %s: %s" % (src, e))
+    if not isinstance(data, dict) or not isinstance(data.get("items"), list):
+        raise DeskError("JSON harus berbentuk {\"title\":..., \"items\":[...]}")
+    data.setdefault("updatedAt", now_iso())
+    with locked():
+        write_atomic(audit_path(), data)
+    done = sum(1 for i in data["items"] if i.get("status") == "selesai")
+    res.say("audit.json dimuat: %d tugas, %d selesai" % (len(data["items"]), done))
+    return res
+
+
+def audit_list():
+    res = Result()
+    d = _audit_load()
+    res.say(d.get("title", "Audit UI"))
+    for i in d.get("items", []):
+        st = i.get("status", "belum")
+        n = int(i.get("revisions") or 0)
+        if n > 1 or (n == 1 and st != "revisi"):
+            st += " \u21bb%d" % n
+        res.say("%-4s %-11s %-7s %-6s %s" % (i.get("id"), st, i.get("priority", ""), i.get("estimateMin", ""), i.get("task", "")))
+    return res
+
+
+def parse_estimate(est):
+    e = str(est).strip().lower()
+    m = re.fullmatch(r"(?:(\d+)\s*j)?\s*(?:(\d+)\s*m?)?", e)
+    if not e or not m or not (m.group(1) or m.group(2)):
+        raise DeskError("estimasi harus menit, mis. 90, 90m, 2j, 1j30 (bukan %r)" % str(est))
+    minutes = int(m.group(1) or 0) * 60 + int(m.group(2) or 0)
+    if minutes <= 0:
+        raise DeskError("estimasi harus lebih dari 0 menit")
+    return minutes
+
+
+def audit_add(area, task, prio, est, note=""):
+    res = Result()
+    if not area or not task:
+        raise DeskError("pakai: deskctl audit add \"<area>\" \"<tugas>\" <Tinggi|Sedang|Rendah> <estimasi menit> [catatan]", 2)
+    p = str(prio).strip().capitalize()
+    if p not in ("Tinggi", "Sedang", "Rendah"):
+        raise DeskError("prioritas harus Tinggi, Sedang, atau Rendah (bukan %r)" % str(prio))
+    minutes = parse_estimate(est)
+    with locked():
+        d = _audit_load()
+        items = d.setdefault("items", [])
+        nums = [int(str(i.get("id"))) for i in items if str(i.get("id", "")).isdigit()]
+        iid = str(max(nums) + 1 if nums else len(items) + 1)
+        it = {"id": iid, "area": area, "task": task, "scale": "", "priority": p, "status": "belum",
+              "estimateMin": minutes, "createdAt": now_iso()}
+        if note:
+            it["note"] = note
+        items.append(it)
+        _save_audit(d)
+    res.say("audit #%s ditambahkan: %s (%s, estimasi %d menit)" % (iid, task, p, minutes))
+    res.data["item"] = it
+    return res
+
+
+def audit_start(iid, wait=True):
+    res = Result()
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        it["status"] = "berjalan"
+        it["startedAt"] = now_iso()
+        it.pop("finishedAt", None)
+        it.setdefault("createdAt", it["startedAt"])
+        add_history(it, "mulai")
+        _save_audit(d)
+    est = int(float(it.get("estimateMin") or 30))
+    label = "#%s %s" % (it.get("id"), it.get("task", ""))
+    res.say("audit #%s: berjalan (estimasi %s menit)" % (iid, est))
+    timer_command("start", str(est), label)
+    res.say("timer: %s menit, label \"%s\"" % (est, label))
+    cal_cmd({"op": "add", "key": "audit-" + str(iid), "title": "[Audit] " + label, "start": it["startedAt"],
+             "minutes": est}, res, wait)
+    res.data["item"] = it
+    return res
+
+
+def audit_review(iid, pr="", wait=True):
+    res = Result()
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        was_rev = it.get("status") == "revisi"
+        was_run = it.get("status") == "berjalan"
+        it["status"] = "review"
+        if pr:
+            it["pr"] = normalize_pr(pr)
+        add_history(it, "review", ("PR %s" % it["pr"]) if it.get("pr") else "")
+        n = sum(1 for h in it["history"] if h.get("kind") == "review")
+        _save_audit(d)
+    res.say("audit #%s: review%s" % (iid, (" (PR %s)" % it["pr"]) if it.get("pr") else ""))
+    timer_command("reset")
+    res.say("timer: reset")
+    title = "[Review] #%s %s" % (it.get("id"), it.get("task", ""))
+    if it.get("pr"):
+        title += " \u00b7 PR %s" % it["pr"]
+    if was_rev:
+        cal_cmd({"op": "end", "key": "revisi-%s-%d" % (iid, int(it.get("revisions") or 0))}, res, wait)
+    if was_run:
+        cal_cmd({"op": "end", "key": "audit-%s" % iid}, res, wait)
+    cal_cmd({"op": "add", "kind": "review", "key": "review-%s-%d" % (iid, n), "title": title, "start": now_iso(),
+             "minutes": 15}, res, wait)
+    res.data["item"] = it
+    return res
+
+
+def audit_revise(iid, note, minutes=30, wait=True):
+    res = Result()
+    if not note:
+        raise DeskError("pakai: deskctl audit revise <id> \"<catatan singkat>\" [menit]", 2)
+    if not re.fullmatch(r"[0-9]+", str(minutes)):
+        raise DeskError("menit harus angka", 2)
+    mins = int(minutes)
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        was_run = it.get("status") == "berjalan"
+        it["status"] = "revisi"
+        it["revisions"] = n = int(it.get("revisions") or 0) + 1
+        it["revisionStartedAt"] = now_iso()
+        it["revisionMin"] = mins
+        it.pop("finishedAt", None)
+        add_history(it, "revisi", note)
+        _save_audit(d)
+    res.say("audit #%s: revisi ke-%d (%s)" % (iid, n, note))
+    label = "Revisi #%s %s" % (it.get("id"), it.get("task", ""))
+    timer_command("start", str(mins), label)
+    res.say("timer: %d menit, label \"%s\"" % (mins, label))
+    if was_run:
+        cal_cmd({"op": "end", "key": "audit-%s" % iid}, res, wait)
+    cal_cmd({"op": "add", "kind": "revisi", "key": "revisi-%s-%d" % (iid, n),
+             "title": "[Revisi] #%s %s" % (it.get("id"), it.get("task", "")),
+             "notes": note, "start": it["revisionStartedAt"], "minutes": mins}, res, wait)
+    res.data["item"] = it
+    return res
+
+
+def audit_done(iid, pr="", wait=True):
+    res = Result()
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        was_rev = it.get("status") == "revisi"
+        was_run = it.get("status") not in ("review", "revisi")
+        it["status"] = "selesai"
+        it["finishedAt"] = now_iso()
+        if pr:
+            it["pr"] = normalize_pr(pr)
+        add_history(it, "selesai", ("PR %s" % it["pr"]) if it.get("pr") else "")
+        _save_audit(d)
+    res.say("audit #%s: selesai%s" % (iid, (" (PR %s)" % it["pr"]) if it.get("pr") else ""))
+    timer_command("reset")
+    res.say("timer: reset")
+    if was_rev:
+        cal_cmd({"op": "end", "key": "revisi-%s-%d" % (iid, int(it.get("revisions") or 0))}, res, wait)
+    # The audit event ends now only when the task goes straight from "berjalan" to done;
+    # after review/revisi it already ended back then.
+    if was_run:
+        cal_cmd({"op": "end", "key": "audit-%s" % iid}, res, wait)
+    res.data["item"] = it
+    return res
+
+
+def audit_cancel(iid, reason, wait=True):
+    res = Result()
+    if not reason:
+        raise DeskError("pakai: deskctl audit cancel <id> \"<alasan>\"", 2)
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        prev = it.get("status", "belum")
+        if prev == "dibatalkan":
+            raise DeskError("tugas #%s sudah dibatalkan" % iid)
+        it["status"] = "dibatalkan"
+        it["cancelledAt"] = now_iso()
+        add_history(it, "batal", reason)
+        _save_audit(d)
+    res.say("audit #%s: dibatalkan (%s)" % (iid, reason))
+    if prev in ("berjalan", "revisi"):
+        timer_command("reset")
+        res.say("timer: reset")
+    if prev == "berjalan":
+        cal_cmd({"op": "end", "key": "audit-%s" % iid}, res, wait)
+    if prev == "revisi":
+        cal_cmd({"op": "end", "key": "revisi-%s-%d" % (iid, int(it.get("revisions") or 0))}, res, wait)
+    res.data["item"] = it
+    return res
+
+
+def audit_resync(wait=True):
+    res = Result()
+    d = _audit_load()
+    today = datetime.datetime.now().astimezone().date()
+    cmds = []
+    for it in d.get("items", []):
+        st = it.get("status", "belum")
+        iid = str(it.get("id"))
+        start = parse_iso(it.get("startedAt"))
+        if not start or start.date() != today or st == "belum":
+            continue
+        title = "[Audit] #%s %s" % (iid, it.get("task", ""))
+        cmd = {"op": "add", "kind": "audit", "key": "audit-" + iid, "title": title, "start": start.isoformat()}
+        if st == "berjalan":
+            cmd.update({"minutes": int(float(it.get("estimateMin") or 30)), "ifMissing": True})
+            cmds.append(("# ", "audit #%s: berjalan, pastikan acara ada" % iid))
+        else:
+            hist = [h for h in it.get("history") or [] if isinstance(h, dict)]
+
+            def first(kind):
+                ts = [t for t in (parse_iso(h.get("at")) for h in hist if h.get("kind") == kind) if t and t >= start]
+                return min(ts) if ts else None
+            end, why = first("review"), "review"
+            if not end:
+                end, why = first("revisi"), "revisi"
+            if not end:
+                end, why = parse_iso(it.get("finishedAt")), "finishedAt"
+            if not end:
+                cmds.append(("# ", "audit #%s: %s tanpa waktu akhir, dilewati" % (iid, st)))
+                continue
+            cmd["end"] = end.isoformat()
+            cmds.append(("# ", "audit #%s: %s, acara %s - %s (%s)" % (iid, st, start.strftime("%H:%M:%S"),
+                                                                     end.strftime("%H:%M:%S"), why)))
+        cmds.append(("", cmd))
+    if not cmds:
+        res.say("audit resync: tidak ada tugas yang dimulai hari ini")
+        return res
+    for kind, v in cmds:
+        if kind:
+            res.say(v)
+        else:
+            cal_cmd(v, res, wait)
+    return res
+
+
+def audit_set(iid, field, value):
+    res = Result()
+    if field == "id":
+        raise DeskError("id tidak bisa diubah")
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        if value == "":
+            it.pop(field, None)
+        elif field == "pr":
+            it[field] = normalize_pr(value)
+        elif field == "estimateMin":
+            try:
+                it[field] = int(float(value))
+            except ValueError:
+                raise DeskError("estimateMin harus angka")
+        elif field in ("startedAt", "finishedAt") and value == "now":
+            it[field] = now_iso()
+        else:
+            it[field] = value
+        _save_audit(d)
+    res.say("audit #%s: %s = %r" % (iid, field, it.get(field)))
+    res.data["item"] = it
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------------
+# PM messages (pm-messages.json, last 50)
+
+
+def messages_path():
+    return path("pm-messages.json")
+
+
+def messages_read():
+    d = load_or(messages_path(), {})
+    msgs = d.get("messages") if isinstance(d, dict) and isinstance(d.get("messages"), list) else []
+    return [m for m in msgs if isinstance(m, dict) and m.get("id")]
+
+
+def _append_message(m):
+    with locked():
+        d = load_or(messages_path(), {})
+        if not isinstance(d, dict):
+            d = {}
+        msgs = d.get("messages") if isinstance(d.get("messages"), list) else []
+        msgs.append(m)
+        d["messages"] = msgs[-50:]
+        write_atomic(messages_path(), d)
+
+
+def notify(title, body="", item="", url=""):
+    res = Result()
+    if not title:
+        raise DeskError("pakai: deskctl notify \"<judul>\" \"<isi>\" [--item <id>] [--url <link>]", 2)
+    item = (item or "").lstrip("#")
+    m = {"id": uuid.uuid4().hex[:12], "at": now_iso(), "title": title, "body": body or ""}
+    if item:
+        m["item"] = item
+    if url:
+        m["url"] = url
+    _append_message(m)
+    res.say("kabar PM terkirim ke widget: %s%s (id %s)" % (title, (" #" + item) if item else "", m["id"]))
+    res.data["message"] = m
+    return res
+
+
+def reply(body, item=""):
+    res = Result()
+    if not body:
+        raise DeskError("pakai: deskctl reply \"<teks>\" [--item <id>]", 2)
+    item = (item or "").lstrip("#")
+    m = {"id": uuid.uuid4().hex[:12], "at": now_iso(), "kind": "reply", "title": "Balasan PM", "body": body}
+    if item:
+        m["item"] = item
+    _append_message(m)
+    res.say("balasan PM terkirim ke widget%s (id %s)" % ((" #" + item) if item else "", m["id"]))
+    res.data["message"] = m
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Notes (notes/<YYYY-MM-DD>.txt)
+
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def notes_dir():
+    return path("notes")
+
+
+def notes_file(day):
+    if not DATE_RE.match(day or ""):
+        raise DeskError("tanggal harus YYYY-MM-DD: %r" % day, 2)
+    datetime.datetime.strptime(day, "%Y-%m-%d")
+    return os.path.join(notes_dir(), day + ".txt")
+
+
+def notes_migrate():
+    # Once (same as the app): old notes.txt → today's file, placed before the existing text.
+    base = ensure_dir()
+    ndir = notes_dir()
+    os.makedirs(ndir, exist_ok=True)
+    marker, legacy = os.path.join(ndir, ".migrated"), os.path.join(base, "notes.txt")
+    if os.path.exists(marker):
+        return
+    p = notes_file(today_str())
+    if os.path.exists(legacy):
+        lo = read_text(legacy) or ""
+        if lo:
+            cur = read_text(p) or ""
+            merged = lo + (("" if lo.endswith("\n") else "\n") + cur if cur else "")
+            write_text_atomic(p, merged)
+            os.replace(legacy, os.path.join(base, "notes.txt.migrated"))
+    open(marker, "w").close()
+
+
+def note_append(text):
+    res = Result()
+    with locked():
+        notes_migrate()
+        now = datetime.datetime.now()
+        p = notes_file(now.strftime("%Y-%m-%d"))
+        old = read_text(p) or ""
+        line = now.strftime("%H:%M") + " " + text
+        sep = "" if (old == "" or old.endswith("\n")) else "\n"
+        write_text_atomic(p, old + sep + line + "\n")
+    res.say("catatan: " + line + "  (" + os.path.basename(p) + ")")
+    return res
+
+
+def notes_get(day=None):
+    day = day or today_str()
+    notes_migrate()
+    p = notes_file(day)
+    text = read_text(p)
+    try:
+        mtime = os.path.getmtime(p)
+    except OSError:
+        mtime = None
+    return {"date": day, "text": text or "", "exists": text is not None, "readOnly": day < today_str(),
+            "mtime": mtime}
+
+
+def notes_dates():
+    try:
+        names = os.listdir(notes_dir())
+    except OSError:
+        return []
+    out = []
+    for n in names:
+        if n.endswith(".txt") and DATE_RE.match(n[:-4]):
+            p = os.path.join(notes_dir(), n)
+            try:
+                if os.path.getsize(p) > 0:
+                    out.append(n[:-4])
+            except OSError:
+                pass
+    return sorted(out, reverse=True)
+
+
+def notes_save(day, text, baseline=None):
+    """Save the user's text. When the file changed on disk since `baseline` was read, merge like the app:
+    lines appended on disk are kept at the end; any other change is backed up to notes.conflict-<ts>.txt."""
+    if day < today_str():
+        raise DeskError("catatan tanggal lampau hanya bisa dibaca")
+    with locked():
+        notes_migrate()
+        p = notes_file(day)
+        disk = read_text(p) or ""
+        merged = text
+        conflict = None
+        if baseline is not None and disk != baseline:
+            if disk.startswith(baseline):
+                suffix = disk[len(baseline):]
+                if merged and not merged.endswith("\n") and not suffix.startswith("\n"):
+                    merged += "\n"
+                merged += suffix
+            else:
+                conflict = "notes.conflict-%d.txt" % int(time.time())
+                write_text_atomic(path(conflict), disk)
+        if merged != disk:
+            write_text_atomic(p, merged)
+    r = notes_get(day)
+    if conflict:
+        r["conflictBackup"] = conflict
+    return r
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Hook (Claude Code) → pm-hook-event.json
+
+HOOK_MAX_AGE = 30 * 60
+
+
+def hook_event_path():
+    return path("pm-hook-event.json")
+
+
+def _hook_log(msg):
+    log = path("hook.log")
+    try:
+        if os.path.exists(log) and os.path.getsize(log) > 256 * 1024:
+            os.replace(log, log + ".1")
+        with open(log, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (now_iso(), msg))
+    except OSError:
+        pass
+
+
+def _inside(child, parent):
+    c = os.path.normcase(child)
+    p = os.path.normcase(parent).rstrip("/\\")
+    return c == p or c.startswith(p + os.sep) or c.startswith(p + "/")
+
+
+def hook(raw, clear=False, env=None, cwd=None):
+    """Handle one Claude Code hook event (JSON text). Never raises; prints nothing."""
+    env = os.environ if env is None else env
+    ensure_dir()
+    ev = hook_event_path()
+    if clear and not os.path.exists(ev):
+        return
+    try:
+        h = json.loads(raw) if raw and raw.strip() else {}
+    except ValueError:
+        h = {}
+    if not isinstance(h, dict):
+        h = {}
+    cwd = h.get("cwd") or cwd or os.getcwd()
+    # Only the PM session: env DESKWIDGETS_ROLE (pm = yes, anything else = no), or cwd inside config pm.cwd,
+    # or pm.acceptAllSessions = true.
+    try:
+        pm = eff(load_config())["pm"]
+    except DeskError:
+        pm = {}
+    role = env.get("DESKWIDGETS_ROLE", "").strip().lower()
+    cwds = [os.path.realpath(os.path.expanduser(x)) for x in (pm.get("cwd") or []) if isinstance(x, str) and x]
+    rc = os.path.realpath(cwd)
+    if role:
+        ok = role == "pm"
+    elif cwds:
+        ok = any(_inside(rc, x) for x in cwds)
+    else:
+        ok = bool(pm.get("acceptAllSessions"))
+    event = h.get("hook_event_name") or ""
+    if not ok:
+        _hook_log("abaikan %s dari %s (bukan sesi PM)" % (event or "?", cwd))
+        return
+    if clear or (event and event != "Notification"):
+        try:
+            cur = load(ev)
+            sid = h.get("session_id")
+            if not sid or not cur.get("session") or cur.get("session") == sid:
+                os.remove(ev)
+                _hook_log("tutup popup (%s)" % (event or "clear"))
+        except (OSError, ValueError, AttributeError):
+            pass
+        return
+    msg = str(h.get("message") or "")
+    typ = h.get("notification_type") or ""
+    if not typ:
+        l = msg.lower()
+        typ = "permission_prompt" if "permission" in l else ("idle_prompt" if "waiting for your input" in l else "other")
+    e = {"id": uuid.uuid4().hex[:12], "at": now_iso(), "type": typ, "message": msg, "cwd": cwd}
+    if h.get("session_id"):
+        e["session"] = h["session_id"]
+    write_atomic(ev, e)
+    _hook_log("popup %s: %s" % (typ, msg[:80]))
+
+
+def hook_dialog(can_send_keys, can_read=False):
+    """The PM popup from the latest hook event (same rules as PMDialogWatcher.dialog(fromHook:)), or None."""
+    try:
+        c = load_config()
+    except DeskError:
+        c = {}
+    mode = (c.get("pm") or {}).get("hookPopups", "auto") if isinstance(c.get("pm"), dict) else "auto"
+    if mode == "off":
+        return None
+    # The web UI does not parse the terminal screen, so hook events are shown on every backend unless "off".
+    obj = load_or(hook_event_path(), None)
+    if not isinstance(obj, dict) or not obj.get("id"):
+        return None
+    at = parse_iso(obj.get("at"))
+    if not at or (datetime.datetime.now().astimezone() - at).total_seconds() >= HOOK_MAX_AGE:
+        return None
+    typ = obj.get("type") or ""
+    msg = obj.get("message") or ""
+    where = os.path.basename(str(obj.get("cwd") or "").rstrip("/\\")) or None
+    if typ == "permission_prompt" or "permission" in msg.lower():
+        return {"id": obj["id"], "kind": "permission", "title": where, "question": msg or None,
+                "options": [{"id": "allow", "label": "allow"}] if can_send_keys else [],
+                "canCancel": bool(can_send_keys), "canReply": False,
+                "answerInTerminal": not can_send_keys, "at": obj.get("at")}
+    return {"id": obj["id"], "kind": "question", "title": where, "question": msg or None,
+            "options": [], "canCancel": bool(can_send_keys), "canReply": True,
+            "answerInTerminal": False, "at": obj.get("at")}
+
+
+def hook_clear(event_id):
+    with locked():
+        obj = load_or(hook_event_path(), None)
+        if isinstance(obj, dict) and obj.get("id") == event_id:
+            with contextlib.suppress(OSError):
+                os.remove(hook_event_path())
+            return True
+    return False
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Prompt (prompt-history.json, prompt-images/)
+
+HISTORY_LIMIT = 12
+MAX_IMAGES = 4
+IMAGE_MAX_BYTES = 15 * 1024 * 1024
+
+
+def prompt_prefix(item, template):
+    t = (template or "").strip()
+    if item:
+        if "{item}" in t:
+            return t.replace("{item}", item)
+        return "#%s" % item if not t else "%s #%s" % (t, item)
+    return t.replace(" #{item}", "").replace("#{item}", "").replace("{item}", "").strip()
+
+
+def prompt_message(item, text, images=(), template=DEFAULT_PREFIX):
+    body = (text or "").strip()
+    head = prompt_prefix(item, template)
+    lines = [body if not head else (head if not body else "%s %s" % (head, body))]
+    lines += ["[gambar] %s" % p for p in images]
+    return "\n".join(lines)
+
+
+def images_dir():
+    return path("prompt-images")
+
+
+def image_kind(data):
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "png"
+    if data[:3] == b"\xff\xd8\xff":
+        return "jpg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data[:2] == b"BM":
+        return "bmp"
+    return None
+
+
+def image_save(data):
+    """Store an uploaded image in prompt-images/ (same naming as the app); returns {name, path}."""
+    if not data:
+        raise DeskError("gambar kosong")
+    if len(data) > IMAGE_MAX_BYTES:
+        raise DeskError("gambar terlalu besar (maks. 15 MB)")
+    ext = image_kind(data)
+    if not ext:
+        raise DeskError("bukan gambar PNG/JPEG/GIF/WebP/BMP")
+    d = images_dir()
+    os.makedirs(d, exist_ok=True)
+    now = datetime.datetime.now()
+    stem = now.strftime("%Y%m%d-%H%M%S-") + "%03d" % (now.microsecond // 1000)
+    name = "%s.%s" % (stem, ext)
+    n = 1
+    while os.path.exists(os.path.join(d, name)):
+        name = "%s-%d.%s" % (stem, n, ext)
+        n += 1
+    write_bytes_atomic(os.path.join(d, name), data)
+    return {"name": name, "path": os.path.join(d, name)}
+
+
+def image_path(name):
+    """Absolute path of an image in prompt-images/ by its file name; None when the name is not safe."""
+    if not name or "/" in name or "\\" in name or name.startswith(".") or not re.fullmatch(r"[A-Za-z0-9._-]+", name):
+        return None
+    p = os.path.join(images_dir(), name)
+    return p if os.path.isfile(p) else None
+
+
+def images_cleanup(days=7):
+    limit = time.time() - days * 86400
+    try:
+        for n in os.listdir(images_dir()):
+            p = os.path.join(images_dir(), n)
+            with contextlib.suppress(OSError):
+                if os.path.isfile(p) and os.path.getmtime(p) < limit:
+                    os.remove(p)
+    except OSError:
+        pass
+
+
+def history_path():
+    return path("prompt-history.json")
+
+
+def history_read():
+    d = load_or(history_path(), [])
+    return [e for e in d if isinstance(e, dict) and e.get("id")][:HISTORY_LIMIT] if isinstance(d, list) else []
+
+
+def history_add(item, text, status, error=None, images=(), parent=None):
+    """Insert a PromptHistoryEntry exactly like the app encodes it (UUID, ISO 8601 UTC)."""
+    e = {"id": str(uuid.uuid4()).upper(), "date": utc_iso(), "text": text, "status": status}
+    if item:
+        e["item"] = item
+    if error:
+        e["error"] = error
+    if images:
+        e["images"] = list(images)
+    if parent:
+        e["parent"] = parent
+    with locked():
+        h = load_or(history_path(), [])
+        if not isinstance(h, list):
+            h = []
+        h.insert(0, e)
+        del h[HISTORY_LIMIT:]
+        write_text_atomic(history_path(), json.dumps(h, ensure_ascii=False, indent=2), suffix=".json")
+    return e

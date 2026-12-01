@@ -1,0 +1,556 @@
+"""deskctl command line (same commands, arguments and output as the former bash script)."""
+
+import io
+import json
+import os
+import shutil
+import sys
+import time
+
+from . import VERSION, core
+
+USAGE = """Pakai:
+  deskctl audit init <file.json>          salin JSON ke audit.json
+  deskctl audit list                      tampilkan daftar tugas
+  deskctl audit add "<area>" "<tugas>" <prioritas> <estimasi> [catatan]
+                                          tambah tugas baru (id berikutnya, status belum, createdAt
+                                          sekarang); prioritas Tinggi|Sedang|Rendah, estimasi menit
+                                          (90, 90m, 2j, 1j30)
+  deskctl audit start <id>                status berjalan + timer + acara kalender
+  deskctl audit review <id> [pr]          status review (PR menunggu review/merge), timer di-reset,
+                                          penanda 15 mnt di kalender "Audit UI · Review"
+  deskctl audit revise <id> "<catatan>" [menit]
+                                          status revisi (perubahan diminta), timer (default 30 mnt),
+                                          acara di kalender "Audit UI · Revisi"
+  deskctl audit done <id> [pr]            status selesai (+pr), reset timer, akhiri acara kalender
+  deskctl audit cancel <id> "<alasan>"    status dibatalkan (cancelledAt, history "batal"); timer di-reset
+                                          kalau tugas itu yang berjalan; acara kalender audit-/revisi-
+                                          diakhiri sekarang; PR tetap seperti apa adanya
+  deskctl audit set <id> <field> <value>  ubah satu field (estimateMin angka; "" = hapus)
+  deskctl audit resync                    rapikan acara kalender hari ini sesuai audit.json:
+                                          tugas yang dimulai hari ini punya acara "audit-<id>";
+                                          yang sudah review/revisi/selesai diakhiri saat pertama
+                                          masuk review (history), kalau tidak ada: finishedAt
+  deskctl config show                     tampilkan config efektif (backend, widget, template, repo, …)
+  deskctl config path                     path config.json
+  deskctl config get <kunci>              nilai mentah, mis. terminal.target, widgets.enabled
+  deskctl config set <kunci> <nilai>      ubah satu kunci bertitik (nilai JSON atau teks), mis.
+                                          set calendar.name "Kerja"; set prompt.prefix "[Widget #{item}]"
+  deskctl config unset <kunci>            hapus kunci (kembali ke default)
+  deskctl config set-backend <herdr|tmux|terminal|clipboard> [target] [--app Terminal|iTerm2]
+                                          herdr: pane "w1:p2" / nama agent; tmux: "sesi:window.pane";
+                                          terminal: "" (tab depan), "<jendela>:<tab>", atau tty "/dev/ttys003";
+                                          clipboard: salin teks ke clipboard (Linux/Windows, UI web)
+  deskctl config enable-widget <id>…      aktifkan widget (audit calendar schedule timer notes prompt
+  deskctl config disable-widget <id>…     pmDialog herdr emulator); widget mati tidak tampil & tidak polling
+  deskctl config add-template "<label>" ["<teks>"]   chip aksi cepat di widget Prompt (teks default = label)
+  deskctl config remove-template "<label>"
+  deskctl config add-repo <nama|owner/nama> <label> [--owner <org>]
+                                          tambah/ubah repo; tiap repo boleh punya org sendiri
+  deskctl config remove-repo <nama|label>
+  deskctl config set-org <org>            org default untuk repo tanpa owner
+  deskctl config default-repo <nama>      repo untuk nomor PR tanpa prefiks (#809)
+                                          PR di audit review/done/set pr dinormalisasi: "#809" -> "<default>#809",
+                                          "app#809" -> nama repo; repo bernama sama di dua org -> "owner/nama#809"
+  deskctl config migrate [--target <t>] [--wallpaper-dir <dir>]
+                                          ubah config lama (org/default/repos) ke versi 2 (backup dulu);
+                                          backend herdr dipertahankan
+  deskctl cal end <key> <ISO8601>         akhiri acara <key> pada waktu itu
+  deskctl cal get <key>                   tampilkan mulai/selesai/judul acara <key>
+  deskctl cal add <key> <audit|review|revisi> "<judul>" <mulaiISO> <selesaiISO>
+                                          buat/perbarui acara (awalan [Audit]/[Review]/[Revisi]
+                                          ditambahkan kalau judul belum diawali "[")
+  deskctl notify "<judul>" "<isi>" [--item <id>] [--url <link>]
+                                          kabar PM ke widget Prompt Audit + notifikasi macOS
+                                          (pm-messages.json, 50 terakhir)
+  deskctl reply "<teks>" [--item <id>]    balasan PM untuk prompt dari widget (wajib di backend terminal yang
+                                          layarnya tidak dibaca; di herdr/tmux juga diterima)
+  deskctl hook [--clear]                  untuk hook Claude Code (JSON di stdin): Notification -> popup izin/
+                                          pertanyaan PM; --clear (Stop/UserPromptSubmit/PostToolUse) -> tutup popup.
+                                          Hanya sesi PM: env DESKWIDGETS_ROLE=pm, atau cwd di config pm.cwd
+  deskctl ask --from-hook                 sama dengan `deskctl hook`
+  deskctl note "<teks>"                   tambah baris "HH:MM <teks>" ke Catatan hari ini (notes/<tanggal>.txt)
+  deskctl timer <menit> ["<label>"]       set timer dan mulai
+  deskctl timer pause | reset [menit]      reset (opsional: atur ulang ke N menit tanpa mulai)
+  deskctl schedule "<judul>" <HH:MM> <menit>   tambah acara hari ini di kalender "Audit UI"
+  deskctl schedule-delete <key>           hapus acara yang dibuat deskctl (key dicetak saat dibuat)
+  deskctl serve [--host 127.0.0.1] [--port 47823] [--open] [--token-file PATH]
+                                          UI web (dashboard semua widget) di browser / app desktop
+  deskctl version                         versi deskctl
+"""
+
+
+class Exit(Exception):
+    def __init__(self, code):
+        Exception.__init__(self, code)
+        self.code = code
+
+
+class IO(object):
+    """Collects output and prints it at the very end, like the old script: `deskctl … | head -1` can close the
+    pipe early without killing deskctl halfway through an update."""
+
+    def __init__(self):
+        self.out = io.StringIO()
+        self.err = io.StringIO()
+
+    def print(self, s=""):
+        self.out.write(s + "\n")
+
+    def eprint(self, s=""):
+        self.err.write(s + "\n")
+
+    def result(self, r):
+        for l in r.err:
+            self.eprint(l)
+        for l in r.out:
+            self.print(l)
+
+    def flush(self):
+        for stream, buf in ((sys.stderr, self.err), (sys.stdout, self.out)):
+            text = buf.getvalue()
+            if not text:
+                continue
+            try:
+                b = getattr(stream, "buffer", None)
+                if b is not None:
+                    b.write(text.encode("utf-8", "replace"))
+                    b.flush()
+                else:
+                    stream.write(text)
+                    stream.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                # Reader went away (`deskctl … | head -1`): silence the stream so the exit flush cannot fail.
+                try:
+                    devnull = os.open(os.devnull, os.O_WRONLY)
+                    os.dup2(devnull, stream.fileno())
+                except (OSError, ValueError, AttributeError):
+                    pass
+
+
+def usage_exit(o, msg, code=2):
+    o.eprint(msg)
+    raise Exit(code)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# config
+
+
+def _config(o, sub, args):
+    c = core.load_config()
+    CONFIG = core.config_path()
+
+    def usage():
+        raise core.DeskError(
+            "pakai: deskctl config show | path | get <kunci> | set <kunci> <nilai> | unset <kunci> |"
+            " set-backend <herdr|tmux|terminal|clipboard> [target] [--app Terminal|iTerm2] |"
+            " enable-widget <id>... | disable-widget <id>... | add-template <label> [teks] | remove-template <label> |"
+            " add-repo <nama|owner/nama> <label> [--owner org] | remove-repo <nama|label> | set-org <org> |"
+            " default-repo <nama> | migrate [--target t] [--wallpaper-dir dir]", 1)
+
+    def opt(name):
+        if name in args:
+            i = args.index(name)
+            if i + 1 >= len(args):
+                usage()
+            v = args[i + 1]
+            del args[i:i + 2]
+            return v
+        return None
+
+    def show():
+        e = core.eff(c)
+        o.print("config  : %s%s" % (CONFIG, "  (format lama; jalankan: deskctl config migrate)" if e["legacy"] else ""))
+        o.print("backend : %s  target %s%s" % (e["backend"], e["target"] or "(belum diatur)",
+                                               ("  app " + e["app"]) if e["backend"] in ("terminal", "tmux") else ""))
+        o.print("widgets : %s" % " ".join(w for w in e["widgets"] if not (w == "herdr" and e["backend"] != "herdr")))
+        o.print("prefix  : %s" % e["prefix"])
+        for t in e["templates"]:
+            o.print("template: %-16s -> %s" % (t.get("label"), t.get("text") or t.get("label")))
+        o.print("kalender: %s" % e["calendar"])
+        o.print("default : %s" % (e["default"] or "(belum ada)"))
+        for r in e["repos"]:
+            o.print("repo    : %-34s label %s" % (r["owner"] + "/" + r["name"], r["label"]))
+        pm = e["pm"]
+        o.print("pm      : cwd %s  role env DESKWIDGETS_ROLE=pm  acceptAllSessions=%s" % (
+            pm.get("cwd") or "-", bool(pm.get("acceptAllSessions"))))
+
+    def getk(obj, key):
+        for k in key.split("."):
+            if not isinstance(obj, dict) or k not in obj:
+                return None
+            obj = obj[k]
+        return obj
+
+    if sub == "show":
+        show()
+        return
+    if sub == "path":
+        o.print(CONFIG)
+        return
+    if sub == "get" and len(args) == 1:
+        v = getk(c, args[0])
+        o.print(json.dumps(v, ensure_ascii=False, indent=2) if isinstance(v, (dict, list)) else ("" if v is None else str(v)))
+        return
+    if sub == "set" and len(args) == 2:
+        try:
+            v = json.loads(args[1])
+        except ValueError:
+            v = args[1]
+        set_key(c, args[0], v)
+    elif sub == "unset" and len(args) == 1:
+        set_key(c, args[0], None)
+    elif sub == "set-backend" and 1 <= len(args) <= 4:
+        app = opt("--app")
+        if not args or args[0] not in core.BACKENDS:
+            usage()
+        t = c.get("terminal") if isinstance(c.get("terminal"), dict) else {}
+        t["backend"] = args[0]
+        if len(args) > 1:
+            t["target"] = args[1]
+        if app:
+            t["app"] = app
+        c["terminal"] = t
+    elif sub in ("enable-widget", "disable-widget") and args:
+        ws = list(core.eff(c)["widgets"])
+        for a in args:
+            w = core.norm_widget(a)
+            if w not in core.WIDGETS:
+                raise core.DeskError("widget tidak dikenal: %s (pilih: %s)" % (a, " ".join(core.WIDGETS)))
+            if sub == "enable-widget" and w not in ws:
+                ws.append(w)
+            if sub == "disable-widget" and w in ws:
+                ws.remove(w)
+        c["widgets"] = dict(c.get("widgets") or {}, enabled=[w for w in core.WIDGETS if w in ws])
+    elif sub == "add-template" and 1 <= len(args) <= 2:
+        ts = [dict(t) for t in core.eff(c)["templates"]]
+        text = args[1] if len(args) > 1 and args[1] else args[0]
+        for t in ts:
+            if t.get("label") == args[0]:
+                t["text"] = text
+                break
+        else:
+            ts.append({"label": args[0], "text": text})
+        c["prompt"] = dict(c.get("prompt") or {}, templates=ts)
+    elif sub == "remove-template" and len(args) == 1:
+        ts = [dict(t) for t in core.eff(c)["templates"]]
+        left = [t for t in ts if t.get("label") != args[0]]
+        if len(left) == len(ts):
+            raise core.DeskError("template %r tidak ada" % args[0])
+        c["prompt"] = dict(c.get("prompt") or {}, templates=left)
+    elif sub == "add-repo" and 2 <= len(args) <= 4:
+        owner = opt("--owner")
+        if len(args) != 2:
+            usage()
+        name, label = args
+        if "/" in name:
+            owner, name = name.split("/", 1)
+        owner = owner or c.get("org") or ""
+        if not owner:
+            raise core.DeskError("owner/org belum diketahui; pakai add-repo <owner/nama> <label> atau --owner <org>")
+        rs = c.setdefault("repos", [])
+        for r in rs:
+            r_owner = r.get("owner") or c.get("org") or ""
+            if str(r.get("name", "")).lower() == name.lower() and r_owner.lower() == owner.lower():
+                r["label"] = label
+                r["owner"] = owner
+                break
+        else:
+            rs.append({"owner": owner, "name": name, "label": label})
+        if not c.get("default"):
+            c["default"] = name
+    elif sub == "remove-repo" and len(args) == 1:
+        r = core.find_repo(c, args[0])
+        if not r:
+            raise core.DeskError("repo %r tidak ada" % args[0])
+        c["repos"] = [x for x in c.get("repos", []) if not (str(x.get("name", "")).split("/")[-1] == r["name"]
+                      and (x.get("owner") or c.get("org") or "") in (r["owner"], ""))]
+        if str(c.get("default", "")).lower() == r["name"].lower():
+            c["default"] = (core.repos(c)[0]["name"] if core.repos(c) else "")
+    elif sub == "set-org" and len(args) == 1:
+        c["org"] = args[0]
+    elif sub == "default-repo" and len(args) == 1:
+        name = core.resolve_repo(c, args[0])
+        if not core.find_repo(c, name):
+            if not c.get("org") and "/" not in name:
+                raise core.DeskError("repo %r belum ada; tambah dulu dengan add-repo" % args[0])
+            c.setdefault("repos", []).append({"owner": name.split("/")[0] if "/" in name else c["org"],
+                                              "name": name.split("/")[-1], "label": name.split("/")[-1]})
+        c["default"] = name.split("/")[-1] if "/" in name and sum(
+            1 for r in core.repos(c) if r["name"] == name.split("/")[-1]) == 1 else name
+    elif sub == "migrate":
+        target = opt("--target")
+        wall = opt("--wallpaper-dir")
+        if args:
+            usage()
+        if "version" in c and target is None and wall is None:
+            o.print("config sudah versi %s; tidak ada yang diubah" % c["version"])
+            show()
+            return
+        if os.path.exists(CONFIG):
+            bak = CONFIG + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
+            shutil.copy2(CONFIG, bak)
+            o.print("backup: %s" % bak)
+        if "version" not in c:
+            e = core.eff(c)
+            c["repos"] = [{"owner": r["owner"], "name": r["name"], "label": r["label"]} for r in e["repos"]]
+            t = c.get("terminal") if isinstance(c.get("terminal"), dict) else {}
+            t.setdefault("backend", "herdr")
+            t.setdefault("target", "")
+            c["terminal"] = t
+            c.setdefault("widgets", {"enabled": e["widgets"]})
+            c["version"] = 2
+        if target is not None:
+            c["terminal"]["target"] = target
+        if wall is not None:
+            c["theme"] = dict(c.get("theme") or {}, wallpaperDir=wall)
+    else:
+        usage()
+    core.save_config(c)
+    show()
+
+
+def set_key(obj, key, val):
+    ks = key.split(".")
+    for k in ks[:-1]:
+        if not isinstance(obj.get(k), dict):
+            obj[k] = {}
+        obj = obj[k]
+    if val is None:
+        obj.pop(ks[-1], None)
+    else:
+        obj[ks[-1]] = val
+
+
+# ---------------------------------------------------------------------------------------------------------
+
+
+def _parse_opts(args, names, o, prog):
+    """--item/--url style options; returns (positional, {name: value})."""
+    pos, opts = [], {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a in names and i + 1 < len(args):
+            opts[a] = args[i + 1]
+            i += 2
+            continue
+        if a.startswith("--"):
+            raise core.DeskError("opsi tidak dikenal: %s" % a)
+        pos.append(a)
+        i += 1
+    return pos, opts
+
+
+def _audit(o, args):
+    sub = args[0] if args else ""
+    a = args[1:]
+    n = len(a)
+    if sub == "init":
+        if n != 1 or not os.path.isfile(a[0]):
+            usage_exit(o, "pakai: deskctl audit init <file.json>")
+        o.result(core.audit_init(a[0]))
+    elif sub == "list":
+        o.result(core.audit_list())
+    elif sub == "add":
+        if not (4 <= n <= 5 and a[0] and a[1]):
+            usage_exit(o, "pakai: deskctl audit add \"<area>\" \"<tugas>\" <Tinggi|Sedang|Rendah> <estimasi menit> [catatan]")
+        if not os.path.isfile(core.audit_path()):
+            usage_exit(o, "deskctl: audit.json belum ada (pakai: deskctl audit init <file.json>)")
+        o.result(core.audit_add(a[0], a[1], a[2], a[3], a[4] if n > 4 else ""))
+    elif sub == "start":
+        if n != 1:
+            usage_exit(o, "pakai: deskctl audit start <id>")
+        o.result(core.audit_start(a[0]))
+    elif sub == "review":
+        if not 1 <= n <= 2:
+            usage_exit(o, "pakai: deskctl audit review <id> [pr]")
+        o.result(core.audit_review(a[0], a[1] if n > 1 else ""))
+    elif sub == "revise":
+        if not (2 <= n <= 3 and a[1]):
+            usage_exit(o, "pakai: deskctl audit revise <id> \"<catatan singkat>\" [menit]")
+        if n > 2 and a[2] and not a[2].isdigit():
+            usage_exit(o, "deskctl: menit harus angka")
+        o.result(core.audit_revise(a[0], a[1], a[2] if n > 2 and a[2] else "30"))
+    elif sub == "done":
+        if not 1 <= n <= 2:
+            usage_exit(o, "pakai: deskctl audit done <id> [pr]")
+        o.result(core.audit_done(a[0], a[1] if n > 1 else ""))
+    elif sub == "cancel":
+        if not (n == 2 and a[1]):
+            usage_exit(o, "pakai: deskctl audit cancel <id> \"<alasan>\"")
+        o.result(core.audit_cancel(a[0], a[1]))
+    elif sub == "resync":
+        if n != 0:
+            usage_exit(o, "pakai: deskctl audit resync")
+        o.result(core.audit_resync())
+    elif sub == "set":
+        if n != 3:
+            usage_exit(o, "pakai: deskctl audit set <id> <field> <value>")
+        o.result(core.audit_set(a[0], a[1], a[2]))
+    else:
+        o.print(USAGE.rstrip("\n"))
+        raise Exit(2)
+
+
+def _cal(o, args):
+    import datetime
+    import re
+    sub = args[0] if args else ""
+    a = args[1:]
+    res = core.Result()
+    if sub == "end":
+        if len(a) != 2:
+            usage_exit(o, "pakai: deskctl cal end <key> <ISO8601>")
+        end = core.parse_iso(a[1])
+        if not end:
+            raise core.DeskError("waktu bukan ISO8601: %r" % a[1])
+        core.cal_cmd({"op": "end", "key": a[0], "end": end.isoformat()}, res)
+    elif sub == "add":
+        if not (len(a) == 5 and re.fullmatch(r"audit|review|revisi", a[1]) and a[2]):
+            usage_exit(o, "pakai: deskctl cal add <key> <audit|review|revisi> \"<judul>\" <mulaiISO> <selesaiISO>")
+        key, kind, title = a[0], a[1], a[2]
+        start, end = core.parse_iso(a[3]), core.parse_iso(a[4])
+        if not start or not end:
+            raise core.DeskError("waktu bukan ISO8601: %s" % (a[3] if not start else a[4]))
+        if end <= start:
+            raise core.DeskError("waktu selesai harus setelah waktu mulai")
+        if not title.startswith("["):
+            title = "[%s] %s" % (kind.capitalize(), title)
+        core.cal_cmd({"op": "add", "key": key, "kind": kind, "title": title, "start": start.isoformat(),
+                      "end": end.isoformat()}, res)
+    elif sub == "get":
+        if len(a) != 1:
+            usage_exit(o, "pakai: deskctl cal get <key>")
+        core.cal_cmd({"op": "get", "key": a[0]}, res)
+    else:
+        o.print(USAGE.rstrip("\n"))
+        raise Exit(2)
+    del datetime
+    o.result(res)
+
+
+def _timer(o, a):
+    import re
+    first = a[0] if a else ""
+    if first in ("reset", "pause"):
+        if len(a) > 1 and a[1] and not a[1].isdigit():
+            usage_exit(o, "pakai: deskctl timer reset [menit]")
+        mins = a[1] if len(a) > 1 else ""
+        core.timer_command(first, mins, "")
+        o.print("timer: %s%s" % (first, (" ke %s menit" % mins) if mins else ""))
+    elif not first or not re.fullmatch(r"[0-9.]+", first):
+        usage_exit(o, "pakai: deskctl timer <menit> [\"<label>\"] | reset | pause")
+    else:
+        label = a[1] if len(a) > 1 else ""
+        try:
+            core.timer_command("start", first, label)
+        except core.DeskError:
+            usage_exit(o, "pakai: deskctl timer <menit> [\"<label>\"] | reset | pause")
+        o.print("timer: %s menit%s" % (first, (", label \"%s\"" % label) if label else ""))
+
+
+def _hook(o, cmd, args):
+    # Called by Claude Code hooks; JSON event on stdin. Never prints to stdout (UserPromptSubmit stdout goes into
+    # Claude's context) and always exits 0 so the session is never disturbed.
+    clear = False
+    for a in args:
+        if a == "--clear":
+            clear = True
+        elif a == "--from-hook":
+            pass
+        else:
+            o.eprint("pakai: deskctl hook [--clear]  (JSON hook Claude Code di stdin)")
+            raise Exit(0)
+    if cmd == "ask" and "--from-hook" not in args:
+        o.eprint("pakai: deskctl ask --from-hook")
+        raise Exit(0)
+    if clear and not os.path.exists(core.hook_event_path()):
+        try:
+            sys.stdin.read()
+        except Exception:
+            pass
+        raise Exit(0)
+    try:
+        b = getattr(sys.stdin, "buffer", None)
+        raw = b.read().decode("utf-8", "replace") if b is not None else sys.stdin.read()
+    except Exception:
+        raw = ""
+    try:
+        core.hook(raw, clear)
+    except Exception:
+        pass
+    raise Exit(0)
+
+
+def run(argv, o):
+    cmd = argv[0] if argv else ""
+    args = argv[1:]
+    if cmd == "audit":
+        _audit(o, args)
+    elif cmd == "notify":
+        if not args or not args[0]:
+            usage_exit(o, "pakai: deskctl notify \"<judul>\" \"<isi>\" [--item <id>] [--url <link>]")
+        pos, opts = _parse_opts(args[1:], ("--item", "--url"), o, "notify")
+        o.result(core.notify(args[0], "\n".join(pos), opts.get("--item", ""), opts.get("--url", "")))
+    elif cmd == "config":
+        sub = args[0] if args else "show"
+        _config(o, sub, list(args[1:]))
+    elif cmd == "reply":
+        if not args or not args[0]:
+            usage_exit(o, "pakai: deskctl reply \"<teks>\" [--item <id>]")
+        pos, opts = _parse_opts(args, ("--item",), o, "reply")
+        o.result(core.reply("\n".join(pos), opts.get("--item", "")))
+    elif cmd in ("hook", "ask"):
+        _hook(o, cmd, args)
+    elif cmd == "note":
+        if not args:
+            usage_exit(o, "pakai: deskctl note \"<teks>\"")
+        o.result(core.note_append(" ".join(args)))
+    elif cmd == "timer":
+        _timer(o, args)
+    elif cmd == "schedule":
+        import re
+        if not (len(args) == 3 and re.fullmatch(r"[0-9]{1,2}[:.][0-9]{2}", args[1]) and args[2].isdigit()):
+            usage_exit(o, "pakai: deskctl schedule \"<judul>\" <HH:MM> <menit>")
+        o.result(core.schedule_add(args[0], args[1], args[2]))
+    elif cmd == "cal":
+        _cal(o, args)
+    elif cmd == "schedule-delete":
+        if len(args) != 1:
+            usage_exit(o, "pakai: deskctl schedule-delete <key>")
+        res = core.Result()
+        core.cal_cmd({"op": "delete", "key": args[0]}, res)
+        o.result(res)
+    elif cmd == "serve":
+        o.flush()
+        o.out, o.err = io.StringIO(), io.StringIO()
+        from . import server
+        raise Exit(server.main(args))
+    elif cmd in ("version", "--version"):
+        o.print("deskctl %s" % VERSION)
+    elif cmd in ("-h", "--help", "help", ""):
+        o.print(USAGE.rstrip("\n"))
+    else:
+        o.print(USAGE.rstrip("\n"))
+        raise Exit(2)
+
+
+def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    o = IO()
+    code = 0
+    try:
+        core.ensure_dir()
+        run(argv, o)
+    except Exit as e:
+        code = e.code
+    except core.DeskError as e:
+        o.eprint("deskctl: %s" % e.message if not e.message.startswith("pakai:") else e.message)
+        code = e.code
+    except KeyboardInterrupt:
+        code = 130
+    finally:
+        o.flush()
+    return code
