@@ -1,0 +1,11 @@
+{
+  "title": "My tasks",
+  "items": [
+    { "id": "1", "area": "Onboarding", "task": "Fix the sign-up button alignment", "scale": "", "priority": "Tinggi",
+      "status": "belum", "estimateMin": 30 },
+    { "id": "2", "area": "Checkout", "task": "Show a loading state while paying", "scale": "", "priority": "Sedang",
+      "status": "review", "estimateMin": 60, "pr": "app#12" },
+    { "id": "3", "area": "Docs", "task": "Update the README screenshots", "scale": "", "priority": "Rendah",
+      "status": "selesai", "estimateMin": 20, "pr": "web#4" }
+  ]
+}

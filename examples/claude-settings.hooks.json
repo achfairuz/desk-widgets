@@ -1,0 +1,16 @@
+{
+  "hooks": {
+    "Notification": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/deskctl hook" }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/deskctl hook --clear" }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "$HOME/.local/bin/deskctl hook --clear" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "*", "hooks": [{ "type": "command", "command": "$HOME/.local/bin/deskctl hook --clear" }] }
+    ]
+  }
+}

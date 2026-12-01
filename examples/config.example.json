@@ -1,0 +1,32 @@
+{
+  "version": 2,
+  "org": "my-org",
+  "default": "my-app",
+  "repos": [
+    { "owner": "my-org", "name": "my-app", "label": "app" },
+    { "owner": "another-org", "name": "website", "label": "web" }
+  ],
+  "terminal": {
+    "backend": "tmux",
+    "target": "pm:0.0",
+    "app": "Terminal"
+  },
+  "widgets": {
+    "enabled": ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog"]
+  },
+  "prompt": {
+    "prefix": "[Widget Audit #{item}]",
+    "templates": [
+      { "label": "Status?", "text": "Status?" },
+      { "label": "Start this item", "text": "Start this item" },
+      { "label": "Merge aja", "text": "merge aja" }
+    ]
+  },
+  "pm": {
+    "cwd": ["~/work/pm"],
+    "hookPopups": "auto"
+  },
+  "calendar": { "name": "Audit UI" },
+  "emulator": { "adbPath": "", "device": "", "avd": "" },
+  "theme": { "wallpaperDir": "" }
+}

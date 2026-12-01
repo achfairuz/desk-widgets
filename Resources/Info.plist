@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDevelopmentRegion</key>
+	<string>en</string>
+	<key>CFBundleDisplayName</key>
+	<string>Desk Widgets</string>
+	<key>CFBundleExecutable</key>
+	<string>DeskWidgets</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.deskwidgets.DeskWidgets</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleName</key>
+	<string>DeskWidgets</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Desk Widgets controls Terminal / iTerm2 to send prompts to your PM session and to open the terminal running it.</string>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>Desk Widgets reads and writes events in your task calendar to show today's schedule.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>Desk Widgets reads and writes events in your task calendar to show today's schedule.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

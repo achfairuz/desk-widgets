@@ -1,0 +1,27 @@
+# Build output
+build/
+*.app
+*.o
+*.dSYM/
+
+# Local backups / snapshots
+backup-*/
+*.bak
+*.bak-*
+
+# Personal data (lives in ~/Library/Application Support/DeskWidgets, never in the repo)
+audit-initial.json
+audit.json
+config.json
+pm-messages.json
+pm-hook-event.json
+prompt-history.json
+prompt-images/
+notes/
+*.log
+
+# macOS / editors
+.DS_Store
+.vscode/
+.idea/
+*.swp
