@@ -5,9 +5,8 @@ a task board the PM updates through a CLI, today's schedule, a timer, daily note
 text and screenshots straight into the PM's terminal — with popups when the PM needs your permission or an answer.
 
 Built with SwiftUI, no Xcode project: `build.sh` compiles `Sources/*.swift` with `swiftc`.
-**Platform:** the desktop widget app is macOS 14+ (SwiftUI/AppKit, EventKit). On every OS (macOS, Linux, Windows)
-`deskctl serve` gives the same widgets as a local web UI (see [Web UI](#web-ui-all-platforms)); the `deskctl` CLI,
-the Claude Code skill and the hooks are plain Python (3.9+, stdlib only)/Markdown/JSON.
+**Platform:** macOS 14+ only (SwiftUI/AppKit, EventKit). The `deskctl` CLI, the Claude Code skill and the hooks are plain
+Python/Markdown/JSON and also run on Linux; a cross-platform UI is not available yet.
 
 Note: the widget UI labels are currently in Indonesian.
 
@@ -59,33 +58,6 @@ Build only: `./build.sh` → `build/DeskWidgets.app`. The bundle id defaults to 
 override with `DESKWIDGETS_BUNDLE_ID=…`. If a DeskWidgets.app is already installed, its bundle id is reused so
 Calendar/Notification permissions and window positions survive upgrades.
 
-## Web UI (all platforms)
-
-```bash
-deskctl serve --open                 # dashboard in your browser (Linux/macOS)
-python deskctl serve --open          # Windows (or: deskctl.cmd serve --open)
-```
-
-`deskctl serve [--host 127.0.0.1] [--port 47823] [--open] [--token-file PATH]` starts a small HTTP server (Python
-standard library) on this computer only and prints `DESKWIDGETS_READY http://127.0.0.1:<port>` when it is ready.
-
-- `/` shows every enabled widget (task board with filters and detail popup, PR chips, status buttons, schedule, timer,
-  notes with date history, prompt box with templates and pasted/dropped images, PM messages and replies, PM
-  permission/question popups). `/?widget=<id>` shows one widget (`audit`, `schedule`, `timer`, `notes`, `prompt`,
-  `pmdialog`, `messages`) for a separate small window. Light/dark mode, English UI with Indonesian available.
-- It reads and writes the same files as the macOS app, so the app and a browser can be used side by side.
-- Security: a random token per run is written to `serve-token` in the data folder (or `--token-file`). Open the UI
-  once as `http://127.0.0.1:<port>/?token=<token>` (`--open` does this); the page keeps it for that tab. Every API
-  call needs the token, the `Host` header must be this server and foreign browser origins are refused.
-- Updates are pushed with Server-Sent Events (`/api/events`); desktop notifications use `osascript` (macOS, when the
-  app is not running) or `notify-send` (Linux), and are sent to the page as `notify` events (used by the desktop
-  shell on Windows).
-- Schedule: the web UI shows `schedule.json`, a local copy of every block `deskctl` creates. On macOS the app still
-  writes the same blocks to Calendar.
-
-Data folder when `DESKWIDGETS_HOME` is not set: macOS `~/Library/Application Support/DeskWidgets`, Linux
-`$XDG_DATA_HOME/deskwidgets` (default `~/.local/share/deskwidgets`), Windows `%APPDATA%\DeskWidgets`.
-
 ## Configuration
 
 Everything lives in `~/Library/Application Support/DeskWidgets/config.json` (or `$DESKWIDGETS_HOME/config.json`).
@@ -111,7 +83,7 @@ deskctl config set pm.cwd '["~/work/pm"]'
 
 | Key | Default | Meaning |
 |---|---|---|
-| `terminal.backend` | detected: herdr → tmux → terminal (Linux/Windows: tmux → clipboard) | How the widget talks to the PM session |
+| `terminal.backend` | detected: herdr → tmux → terminal | How the widget talks to the PM session |
 | `terminal.target` | empty | herdr pane/agent, tmux `session:window.pane`, or Terminal `""` / `"<window>:<tab>"` / `"/dev/ttys003"` |
 | `terminal.app` | `Terminal` | `Terminal` or `iTerm2` (terminal backend; tmux: app to bring forward) |
 | `terminal.herdrPath`, `terminal.herdrSocket`, `terminal.tmuxPath` | auto | Binary/socket overrides |
@@ -136,9 +108,6 @@ made next to the file).
 | `herdr` | `herdr agent prompt` | yes (`herdr pane read`) | yes (`send-keys` / `send-text`) |
 | `tmux` | `load-buffer` + `paste-buffer -p` (bracketed paste) + `Enter` | yes (`capture-pane`) | yes (`send-keys`) |
 | `terminal` | AppleScript `do script` (Terminal) / `write text` (iTerm2) | no — use `deskctl reply` + hooks | iTerm2: yes; Terminal.app: shows instructions + *Open terminal* |
-| `clipboard` | copies the prompt to the clipboard (`pbcopy`, `wl-copy`, `xclip`/`xsel`, `clip.exe`) and notifies you to paste it | no — use `deskctl reply` + hooks | no (web UI only; not used by the macOS app) |
-
-On Windows the `tmux` backend runs `wsl tmux …`, so the PM session can live in tmux inside WSL.
 
 Text is never put through a shell: tmux gets it on stdin, AppleScript gets it as an `argv` item, herdr as a
 process argument. Multiline prompts are sent as a bracketed paste so newlines do not submit early. Images are sent
@@ -184,8 +153,8 @@ Run `deskctl help` for the full list. Set `DESKWIDGETS_HOME=/some/dir` to use an
 
 ## Privacy
 
-DeskWidgets sends nothing anywhere. Its only network code is `deskctl serve`, which listens on `127.0.0.1` by
-default and needs a per-run token. All data stays in the data folder (macOS `~/Library/Application Support/DeskWidgets/`) (`audit.json`, `notes/`, `pm-messages.json`, `prompt-history.json`,
+DeskWidgets has no network code of its own and sends nothing anywhere. All data stays in
+`~/Library/Application Support/DeskWidgets/` (`audit.json`, `notes/`, `pm-messages.json`, `prompt-history.json`,
 `prompt-images/` — pasted images are deleted after 7 days — `config.json`, `hook.log`). It talks only to the tools you
 configure: your terminal backend, macOS Calendar (EventKit), `adb` if the emulator widget is on, and your browser when
 you click a PR chip. The repository never contains your data; `.gitignore` excludes data files.
@@ -193,8 +162,6 @@ you click a PR chip. The repository never contains your data; `.gitignore` exclu
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests       # deskctl, web server, per-OS paths (any OS)
-DESKWIDGETS_HOME=$(mktemp -d) DESKWIDGETS_DRY_RUN=1 ./deskctl serve --port 0   # web UI; backend commands only logged
 ./build.sh
 DESKWIDGETS_HOME=$(mktemp -d) build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config
 build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest pr "app#12 https://github.com/o/r/pull/3"

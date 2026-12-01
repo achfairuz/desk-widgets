@@ -15,10 +15,10 @@ export const ICONS = {
 /** A widget card: <section> with a heading, optional header actions and a body. */
 export function card(id, title, ...actions) {
   const hid = nextId("card-title");
-  const titleEl = h("h2.card-title", { id: hid }, h("span.card-icon", { "aria-hidden": "true" }, ICONS[id] || "•"), h("span.card-title-text", title));
+  const titleEl = h("h2.card-title", { id: hid, "data-tauri-drag-region": true }, h("span.card-icon", { "aria-hidden": "true" }, ICONS[id] || "•"), h("span.card-title-text", title));
   const tools = h("div.card-tools", actions);
   const body = h("div.card-body");
-  const el = h(`section.card.card-${id}`, { "aria-labelledby": hid, dataset: { widget: id } }, h("header.card-head", titleEl, tools), body);
+  const el = h(`section.card.card-${id}`, { "aria-labelledby": hid, dataset: { widget: id } }, h("header.card-head", { "data-tauri-drag-region": true }, titleEl, tools), body);
   return { el, body, tools, titleText: titleEl.querySelector(".card-title-text") };
 }
 

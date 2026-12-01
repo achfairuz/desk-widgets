@@ -10,7 +10,8 @@
 - The Host header must name this server (DNS rebinding) and a browser Origin, when sent, must be this server or the
   desktop shell (tauri://localhost, http(s)://tauri.localhost); cross-site requests are refused (CSRF).
 - GET /api/events streams Server-Sent Events: `change` {"topics": [...]} when data files change, `notify`
-  {"title", "body"} for desktop notifications (the Windows shell shows these), `ping` keep-alives.
+  {"title", "body"} for desktop notifications (the Windows shell shows these), `pmdialog` {"open": true, "id",
+  "type", "message"} / {"open": false, "id"} when a PM popup appears or closes, `ping` keep-alives.
 """
 
 import argparse
@@ -258,10 +259,14 @@ class Hub(object):
         did = obj.get("id") if isinstance(obj, dict) else None
         if did and did != self.known_dialog:
             self.known_dialog = did
+            self.broadcast("pmdialog", {"open": True, "id": did, "type": obj.get("type") or "",
+                                        "message": str(obj.get("message") or "")[:500]})
             perm = obj.get("type") == "permission_prompt" or "permission" in str(obj.get("message") or "").lower()
             backends.notify_os("PM needs permission" if perm else "PM needs an answer",
                                str(obj.get("message") or "")[:200], os_level=self._os_level())
         elif not did:
+            if self.known_dialog:
+                self.broadcast("pmdialog", {"open": False, "id": self.known_dialog})
             self.known_dialog = None
 
     def _timer_check(self):

@@ -1,8 +1,10 @@
 # Changelog
 
-## 0.3.0 — unreleased
+## 0.2.0 — 2026-12-01
 
-Cross-platform web UI.
+First public release.
+
+Cross-platform web UI:
 
 - `deskctl serve`: local web dashboard (all widgets) and single-widget pages (`/?widget=<id>`) for any browser
   and for the desktop shell on Windows/Linux. Stdlib HTTP server bound to localhost, per-session token,
@@ -17,9 +19,7 @@ Cross-platform web UI.
   (local copy of every calendar command; the macOS app still writes to Calendar).
 - `tests/` with stdlib `unittest` (server auth, Host/Origin checks, endpoints, SSE, per-OS paths, CLI).
 
-## 0.2.0 — 2026-12-01
-
-First public release.
+macOS app and CLI:
 
 - Terminal backends selectable in `config.json` (`terminal.backend`): `herdr`, `tmux`, and `terminal`
   (Terminal.app / iTerm2 via AppleScript). Multiline text and image paths are passed without shell

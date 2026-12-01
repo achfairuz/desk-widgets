@@ -288,6 +288,26 @@ class SSETest(ServerTest):
         self.assertIn(b"event: notify", buf)
         self.assertIn(b"PM \xc2\xb7 Build passed #2", buf)
 
+    def test_pmdialog_event(self):
+        s = socket.create_connection(("127.0.0.1", self.port), timeout=5)
+        s.sendall(("GET /api/events?token=test-token-123 HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n\r\n" % self.port).encode())
+        buf = b""
+        deadline = time.time() + 5
+        while b"event: hello" not in buf and time.time() < deadline:
+            buf += s.recv(4096)
+        from deskwidgets import core
+        os.environ["DESKWIDGETS_ROLE"] = "pm"
+        core.hook(json.dumps({"hook_event_name": "Notification", "message": "Claude needs your permission"}))
+        while b"event: pmdialog" not in buf and time.time() < deadline:
+            buf += s.recv(4096)
+        core.hook(json.dumps({"hook_event_name": "Stop"}), clear=True)
+        while b'"open": false' not in buf and time.time() < deadline:
+            buf += s.recv(4096)
+        s.close()
+        self.assertIn(b'event: pmdialog\ndata: {"open": true', buf)
+        self.assertIn(b'"open": false', buf)
+        self.assertIn(b'"dialog"', buf)
+
     def test_events_need_token(self):
         st, _, _ = self.request("GET", "/api/events", token=False)
         self.assertEqual(st, 401)

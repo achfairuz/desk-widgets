@@ -59,6 +59,8 @@ function setTheme(v) {
 applyTheme(getTheme());
 
 if (params.get("transparent") === "1") document.documentElement.classList.add("transparent");
+// Desktop shell (Tauri): ?shell=desktop or a dw-desktop class set by the shell → transparent window background.
+if (params.get("shell") === "desktop") document.documentElement.classList.add("dw-desktop");
 if (single) document.documentElement.classList.add("single");
 
 // -- context passed to widgets --------------------------------------------------------------------------
