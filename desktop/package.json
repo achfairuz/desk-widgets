@@ -1,0 +1,16 @@
+{
+  "name": "deskwidgets-desktop",
+  "private": true,
+  "version": "0.2.0",
+  "description": "Tauri shell that runs `deskctl serve` and shows DeskWidgets as desktop windows (Windows, Linux, macOS).",
+  "license": "MIT",
+  "scripts": {
+    "tauri": "tauri",
+    "dev": "tauri dev",
+    "build": "tauri build",
+    "icons": "tauri icon assets/icon.svg -o src-tauri/icons"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "2.13.0"
+  }
+}

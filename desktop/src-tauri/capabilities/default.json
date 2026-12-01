@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "widget-windows",
+  "description": "Widget windows load the local deskctl server (http://127.0.0.1:<port>). They may only drag their own window (header area with data-tauri-drag-region); nothing else is exposed to the page.",
+  "windows": ["*"],
+  "remote": {
+    "urls": ["http://127.0.0.1:*", "http://localhost:*"]
+  },
+  "permissions": [
+    "core:window:allow-start-dragging",
+    "core:window:allow-internal-toggle-maximize"
+  ]
+}

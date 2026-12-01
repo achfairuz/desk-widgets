@@ -33,3 +33,8 @@ notes/
 # Python
 __pycache__/
 *.pyc
+
+# Desktop app (Tauri)
+desktop/node_modules/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
