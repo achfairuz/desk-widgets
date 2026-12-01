@@ -14,7 +14,8 @@ import Foundation
 //   "pm": {"cwd": ["/path/proyek/pm"], "acceptAllSessions": false},
 //   "calendar": {"name": "Audit UI"},
 //   "emulator": {"adbPath": "", "device": "", "avd": ""},
-//   "theme": {"wallpaperDir": ""}
+//   "theme": {"name": "pastel|anime|comic", "wallpaperDir": ""}
+//     (name juga dipakai web UI, yang punya auto/light/dark; nilai yang bukan tema app ini diabaikan)
 // }
 // Config lama (tanpa "version": hanya org/default/repos) tetap dibaca. Pada instalasi lama, backend = herdr,
 // target dari UserDefaults `prompt.target`, dan widget aktif = semua kecuali yang dimatikan lewat `off.<id>`.
@@ -76,6 +77,7 @@ struct ConfigValue: Equatable, Sendable {
     var emulatorDevice: String
     var emulatorAVD: String
     var wallpaperDir: String?
+    var themeName: String?           // theme.name mentah (pastel/anime/comic dipakai; lainnya diabaikan)
     var legacy: Bool
 
     func isEnabled(_ id: String) -> Bool {
@@ -250,6 +252,7 @@ final class AppConfig: @unchecked Sendable {
             emulatorDevice: str(emu["device"]) ?? "",
             emulatorAVD: str(emu["avd"]) ?? "",
             wallpaperDir: str(theme["wallpaperDir"]).map(expand),
+            themeName: str(theme["name"]),
             legacy: legacy)
     }
 

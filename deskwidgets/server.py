@@ -60,6 +60,16 @@ def web_widgets(c):
     return out
 
 
+THEMES = ("auto", "light", "dark", "pastel", "anime", "comic")
+
+
+def theme_name(c):
+    """config.json theme.name when it is a known web theme, else "" (the UI keeps its own choice)."""
+    t = c.get("theme") if isinstance(c.get("theme"), dict) else {}
+    n = t.get("name")
+    return n if isinstance(n, str) and n in THEMES else ""
+
+
 def public_config(c):
     e = core.eff(c)
     ts = []
@@ -68,7 +78,7 @@ def public_config(c):
             ts.append({"label": str(t["label"]), "text": str(t.get("text") or t["label"])})
     return {"backend": e["backend"], "target": e["target"], "app": e["app"], "widgets": e["widgets"],
             "prefix": e["prefix"], "templates": ts, "repos": e["repos"], "default": e["default"],
-            "calendar": e["calendar"], "legacy": e["legacy"], "path": core.config_path()}
+            "calendar": e["calendar"], "legacy": e["legacy"], "theme": theme_name(c), "path": core.config_path()}
 
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
@@ -122,6 +132,11 @@ def config_update(key, value):
             if not isinstance(value, str) or len(value) > 200 or "\n" in value:
                 raise core.DeskError("invalid target")
             c["terminal"] = dict(c.get("terminal") if isinstance(c.get("terminal"), dict) else {}, target=value)
+        elif key == "theme.name":
+            if value not in THEMES:
+                raise core.DeskError("theme must be one of %s" % ", ".join(THEMES))
+            # keep theme.wallpaperDir (native macOS app) untouched
+            c["theme"] = dict(c.get("theme") if isinstance(c.get("theme"), dict) else {}, name=value)
         else:
             raise core.DeskError("key %r cannot be changed from the web UI" % key)
         core.save_config(c)

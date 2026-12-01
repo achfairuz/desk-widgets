@@ -145,13 +145,22 @@ final class ThemeManager: ObservableObject {
     var palette: Palette { kind.palette }
 
     private init() {
-        kind = ThemeKind(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .pastel
+        // config.json theme.name (dibagi dengan web UI / deskctl) menang; lalu pilihan terakhir di UserDefaults.
+        kind = ThemeKind(rawValue: AppConfig.shared.value.themeName ?? "")
+            ?? ThemeKind(rawValue: UserDefaults.standard.string(forKey: "theme") ?? "") ?? .pastel
     }
 
     /// Ganti tema widget; `setWallpaper` = ganti juga wallpaper di semua layar.
     func apply(_ k: ThemeKind, setWallpaper: Bool) {
         kind = k
         UserDefaults.standard.set(k.rawValue, forKey: "theme")
+        if AppConfig.shared.value.themeName != k.rawValue, !AppConfig.shared.readOnly {
+            AppConfig.shared.update { obj in
+                var t = obj["theme"] as? [String: Any] ?? [:]
+                t["name"] = k.rawValue
+                obj["theme"] = t
+            }
+        }
         if setWallpaper, let wp = k.wallpaper, !FileManager.default.fileExists(atPath: wp.path) {
             DebugLog.write("wallpaper file missing, not changed: \(wp.path)")
         } else if setWallpaper, let wp = k.wallpaper {

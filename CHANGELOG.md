@@ -1,5 +1,21 @@
 # Changelog
 
+## Unreleased
+
+### Themes in the web UI and desktop app
+
+- Pastel, Anime and Comic themes in the web UI and the desktop app (Windows, Linux, macOS), ported from the native
+  app's palettes: Pastel and Anime use the same colours, Comic draws ink outlines, hard offset shadows, halftone
+  dots, caption-box titles and speech-bubble badges in plain CSS. Light, Dark and Auto stay available.
+- Theme picker in the dashboard header. The choice is stored in `config.json` as `theme.name` (new key allowed in the
+  web UI's config API), so every widget window and browser follow it; `deskctl config set theme.name comic` works
+  too, and `deskctl config show` prints it. Widget windows (`?widget=`, `?shell=desktop`) keep a transparent page.
+- The native macOS app reads `theme.name` at launch, follows changes made elsewhere (without touching the
+  wallpaper), writes it when you pick a theme from the menu, and ignores the web-only `auto`/`light`/`dark`.
+- `DeskWidgets --render-screenshots <folder>` renders the native widgets per theme to PNG without opening a window.
+- README: new Themes section with screenshots made from neutral sample data; `tests/web/theme-check.cjs` checks
+  every theme in headless Chromium.
+
 ## 0.2.0 — 2026-12-01
 
 First public release.

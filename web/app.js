@@ -35,7 +35,8 @@ let authFailed = false;
 // -- theme ----------------------------------------------------------------------------------------------
 
 const THEME_KEY = "deskwidgets.theme";
-const THEMES = ["auto", "light", "dark"];
+// auto/light/dark follow the system or force a mode; pastel/anime/comic port the native app's themes.
+const THEMES = ["auto", "light", "dark", "pastel", "anime", "comic"];
 function getTheme() {
   try {
     const v = localStorage.getItem(THEME_KEY);
@@ -47,6 +48,8 @@ function getTheme() {
 function applyTheme(v) {
   if (v === "auto") delete document.documentElement.dataset.theme;
   else document.documentElement.dataset.theme = v;
+  const sel = document.getElementById("theme-sel");
+  if (sel) sel.value = v;
 }
 function setTheme(v) {
   try {
@@ -57,6 +60,25 @@ function setTheme(v) {
   applyTheme(v);
 }
 applyTheme(getTheme());
+
+// config.json `theme.name` is shared by every window (desktop app, browsers, `deskctl config set theme.name comic`).
+// localStorage only gives the first paint; a changed config value wins.
+let configTheme = null;
+function syncThemeFromConfig(cfg) {
+  const name = cfg && typeof cfg.theme === "string" ? cfg.theme : "";
+  if (!THEMES.includes(name) || name === configTheme) return;
+  configTheme = name;
+  if (name !== getTheme()) setTheme(name);
+}
+async function chooseTheme(v) {
+  setTheme(v);
+  configTheme = v;
+  try {
+    await api("POST", "/config", { key: "theme.name", value: v });
+  } catch {
+    /* older server or offline: the choice still applies to this browser */
+  }
+}
 
 if (params.get("transparent") === "1") document.documentElement.classList.add("transparent");
 // Desktop shell (Tauri): ?shell=desktop or a dw-desktop class set by the shell → transparent window background.
@@ -95,6 +117,7 @@ async function loadState(topics = null) {
       const s = await api("GET", "/state");
       state = s;
       stateAt = Date.now();
+      syncThemeFromConfig(s.config);
       authFailed = false;
       render(topics);
     } catch (e) {
@@ -151,14 +174,13 @@ function header() {
     LANGS.map((l) => h("option", { value: l.id, selected: l.id === getLang() }, l.id.toUpperCase()))
   );
   langSel.value = getLang();
-  const themeBtn = button(themeGlyph(theme), () => {
-    const next = THEMES[(THEMES.indexOf(getTheme()) + 1) % THEMES.length];
-    setTheme(next);
-    themeBtn.textContent = themeGlyph(next);
-    themeBtn.setAttribute("aria-label", t("theme.button", { mode: t("theme." + next) }));
-    themeBtn.title = themeBtn.getAttribute("aria-label");
-  }, "icon-btn", { "aria-label": t("theme.button", { mode: t("theme." + theme) }), title: t("theme.button", { mode: t("theme." + theme) }) });
-  const tools = [themeBtn, langSel];
+  const themeSel = h(
+    "select.theme-sel#theme-sel",
+    { "aria-label": t("theme.label"), title: t("theme.label"), onchange: (ev) => chooseTheme(ev.target.value) },
+    THEMES.map((v) => h("option", { value: v, selected: v === theme }, t("theme." + v)))
+  );
+  themeSel.value = theme;
+  const tools = [themeSel, langSel];
   if ("Notification" in window && Notification.permission === "default") {
     const nb = button("🔔", async () => {
       try {
@@ -178,10 +200,6 @@ function header() {
     h("div.status", h("span#conn-slot", connDot()), be.label ? h(`span.backend${be.problem ? ".warn" : ""}`, { title: be.problem || "" }, be.label + (be.dryRun ? ` · ${t("dryRun")}` : "")) : null),
     h("div.top-tools", tools)
   );
-}
-
-function themeGlyph(v) {
-  return v === "light" ? "☀" : v === "dark" ? "☾" : "◐";
 }
 
 function setConn(s) {

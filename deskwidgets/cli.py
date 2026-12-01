@@ -35,7 +35,8 @@ USAGE = """Pakai:
   deskctl config path                     path config.json
   deskctl config get <kunci>              nilai mentah, mis. terminal.target, widgets.enabled
   deskctl config set <kunci> <nilai>      ubah satu kunci bertitik (nilai JSON atau teks), mis.
-                                          set calendar.name "Kerja"; set prompt.prefix "[Widget #{item}]"
+                                          set calendar.name "Kerja"; set prompt.prefix "[Widget #{item}]";
+                                          set theme.name comic (auto light dark pastel anime comic)
   deskctl config unset <kunci>            hapus kunci (kembali ke default)
   deskctl config set-backend <herdr|tmux|terminal|clipboard> [target] [--app Terminal|iTerm2]
                                           herdr: pane "w1:p2" / nama agent; tmux: "sesi:window.pane";
@@ -169,6 +170,8 @@ def _config(o, sub, args):
         for t in e["templates"]:
             o.print("template: %-16s -> %s" % (t.get("label"), t.get("text") or t.get("label")))
         o.print("kalender: %s" % e["calendar"])
+        th = c.get("theme") if isinstance(c.get("theme"), dict) else {}
+        o.print("tema    : %s" % (th.get("name") or "(bawaan)"))
         o.print("default : %s" % (e["default"] or "(belum ada)"))
         for r in e["repos"]:
             o.print("repo    : %-34s label %s" % (r["owner"] + "/" + r["name"], r["label"]))

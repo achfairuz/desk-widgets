@@ -1,0 +1,113 @@
+import SwiftUI
+import AppKit
+
+// MARK: - `DeskWidgets --render-screenshots <folder>`
+//
+// Render widget Audit, Timer, Catatan dan Prompt untuk setiap tema ke <folder>/macos-<tema>.png lalu keluar.
+// Jendela offscreen yang tidak pernah ditampilkan (tidak di-orderFront, policy .prohibited); ImageRenderer tidak
+// dipakai karena tidak menggambar NSViewRepresentable / List. Pakai bersama DESKWIDGETS_HOME=<folder data contoh>: semua data dibaca dari
+// sana. Tidak menulis config.json, tidak mengubah tema/UserDefaults, tidak memakai wallpaper (latar = gradien).
+// Widget Kalender/Jadwal tidak ikut karena membaca Kalender macOS (izin).
+enum ScreenshotRenderer {
+    static func runIfRequested() {
+        let args = CommandLine.arguments
+        guard let i = args.firstIndex(of: "--render-screenshots") else { return }
+        guard i + 1 < args.count else {
+            FileHandle.standardError.write(Data("pakai: DeskWidgets --render-screenshots <folder>\n".utf8))
+            exit(2)
+        }
+        AppConfig.shared.readOnly = true
+        let dir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
+        let code = MainActor.assumeIsolated { render(to: dir) }
+        exit(code)
+    }
+
+    @MainActor
+    static func render(to dir: URL) -> Int32 {
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let audit = AuditStore()
+        let timer = TimerStore()
+        let notes = NotesStore()
+        let prompt = PromptStore()
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        var failed = false
+        for kind in ThemeKind.allCases {
+            let page = ScreenshotPage(kind: kind, audit: audit, timer: timer, notes: notes, prompt: prompt)
+                .environment(\.palette, kind.palette)
+            let host = NSHostingView(rootView: AnyView(page))
+            let size = host.fittingSize
+            let win = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
+                               styleMask: .borderless, backing: .buffered, defer: false)
+            win.isReleasedWhenClosed = false
+            win.appearance = NSAppearance(named: kind == .anime ? .darkAqua : .aqua)
+            win.contentView = host
+            host.frame = NSRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(1.0))   // biarkan SwiftUI/List selesai menggambar
+            let out = dir.appendingPathComponent("macos-\(kind.rawValue).png")
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
+                print("GAGAL: \(out.lastPathComponent)")
+                failed = true
+                continue
+            }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            win.close()
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                print("GAGAL: \(out.lastPathComponent)")
+                failed = true
+                continue
+            }
+            do {
+                try png.write(to: out)
+                print("\(out.path) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+            } catch {
+                print("GAGAL: \(out.path): \(error)")
+                failed = true
+            }
+        }
+        return failed ? 1 : 0
+    }
+}
+
+/// Susunan widget seperti di desktop (ukuran dari Layouts), di atas latar gradien per tema.
+private struct ScreenshotPage: View {
+    let kind: ThemeKind
+    let audit: AuditStore
+    let timer: TimerStore
+    let notes: NotesStore
+    let prompt: PromptStore
+
+    private func sized<V: View>(_ id: String, _ v: V) -> some View {
+        let s = Layouts.spec(id, kind).cardSize
+        return v.frame(width: s.width + Theme.shadowPad * 2, height: s.height + Theme.shadowPad * 2)
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 2) {
+            VStack(spacing: 2) {
+                sized("timer", TimerWidget(store: timer))
+                sized("notes", NotesWidget(store: notes))
+            }
+            VStack(spacing: 2) {
+                sized("audit", AuditWidget(store: audit))
+                sized("prompt", PromptWidget(store: prompt, audit: audit))
+            }
+        }
+        .padding(20)
+        .background(background)
+    }
+
+    @ViewBuilder private var background: some View {
+        switch kind {
+        case .pastel:
+            LinearGradient(colors: [Theme.cream, Theme.lavenderSoft, Theme.pinkSoft], startPoint: .topLeading, endPoint: .bottomTrailing)
+        case .anime:
+            LinearGradient(colors: [Color(hex: 0x17122E), Color(hex: 0x4A2C86), Color(hex: 0xB9508F)], startPoint: .top, endPoint: .bottom)
+        case .comic:
+            ZStack {
+                Comic.yellow
+                Halftone(color: Comic.ink, opacity: 0.12, spacing: 10)
+            }
+        }
+    }
+}

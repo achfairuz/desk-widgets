@@ -69,7 +69,7 @@ There are two apps that read and write the same data folder:
 
 - **Desktop app** (Windows, Linux, macOS): a [Tauri](https://tauri.app) shell around the web UI served by
   `deskctl serve`. One small frameless window per widget that sits on your desktop, or one Dashboard window.
-- **Native macOS app**: the original SwiftUI app with Calendar integration, themes and the emulator mirror.
+- **Native macOS app**: the original SwiftUI app with Calendar integration, theme wallpapers and the emulator mirror.
 
 | Feature | Native macOS app | Desktop app on Windows | Desktop app on Linux | Desktop app on macOS |
 |---|:-:|:-:|:-:|:-:|
@@ -80,12 +80,49 @@ There are two apps that read and write the same data folder:
 | One window per widget on the desktop | ✅ | ✅ | ✅ (depends on the window manager) | ✅ |
 | Dashboard window | – | ✅ | ✅ | ✅ |
 | Lock positions, start at login (tray) | menu bar | ✅ | ✅ | ✅ |
-| Themes (Pastel, Anime, Comic) | ✅ | – | – | – |
+| [Themes](#themes): Pastel, Anime, Comic | ✅ (+ theme wallpapers) | ✅ (+ Light/Dark) | ✅ (+ Light/Dark) | ✅ (+ Light/Dark) |
 | Emulator mirror, herdr window | ✅ | – | – | – |
 | Terminal backends | herdr, tmux, Terminal/iTerm2 | tmux in WSL, clipboard | herdr, tmux, clipboard | herdr, tmux, Terminal/iTerm2, clipboard |
 | Requires | macOS 14+ | Windows 10/11, Python 3.9+ | WebKitGTK 4.1, Python 3.9+ | macOS 11+, Python 3.9+ |
 
 The native macOS app's labels are in Indonesian; the web UI is in English with Indonesian available.
+
+## Themes
+
+Five looks for the web UI and the desktop app: **Light** and **Dark** (or **Auto**, following the system), plus
+**Pastel**, **Anime** and **Comic**, ported from the native macOS app.
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/theme-pastel.png" alt="Pastel theme"></td>
+    <td><img src="docs/screenshots/theme-anime.png" alt="Anime theme"></td>
+  </tr>
+  <tr>
+    <td align="center">Pastel</td>
+    <td align="center">Anime</td>
+  </tr>
+  <tr>
+    <td><img src="docs/screenshots/theme-comic.png" alt="Comic theme"></td>
+    <td><img src="docs/screenshots/theme-dark.png" alt="Dark theme"></td>
+  </tr>
+  <tr>
+    <td align="center">Comic</td>
+    <td align="center">Dark</td>
+  </tr>
+</table>
+
+The native macOS app (rendered offscreen with `DeskWidgets --render-screenshots <folder>`):
+[Pastel](docs/screenshots/macos-pastel.png) · [Anime](docs/screenshots/macos-anime.png) ·
+[Comic](docs/screenshots/macos-comic.png).
+
+Changing the theme:
+
+- **Web UI / desktop app:** pick it in the theme menu in the dashboard header. The choice is saved to
+  `config.json` (`theme.name`), so every widget window, browser and the native app follow it.
+- **From the shell:** `deskctl config set theme.name comic` (`auto`, `light`, `dark`, `pastel`, `anime`, `comic`).
+- **Native macOS app:** menu bar icon → **Tema** (Pastel, Anime, Komik). It also writes `theme.name`; `auto`,
+  `light` and `dark` are web-only and the native app ignores them. Only the native app can also switch the desktop
+  wallpaper per theme, using your own images from `theme.wallpaperDir` (none are shipped).
 
 ## Download
 
@@ -260,6 +297,7 @@ deskctl config add-template "Deploy" "please deploy to staging"
 deskctl config remove-template "Buka PR"
 deskctl config set prompt.prefix "[Widget #{item}]"
 deskctl config set calendar.name "Work"
+deskctl config set theme.name comic                    # auto | light | dark | pastel | anime | comic
 deskctl config set pm.cwd '["~/work/pm"]'
 ```
 
@@ -276,7 +314,8 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `[]`, `false`, `auto` | Which sessions may raise popups via hooks |
 | `calendar.name` | `Audit UI` | macOS Calendar used for task blocks |
 | `emulator.adbPath`, `emulator.device`, `emulator.avd` | auto | Emulator widget (native macOS app) |
-| `theme.wallpaperDir` | none | Folder with theme wallpapers (native macOS app) |
+| `theme.name` | none (Auto) | `auto`, `light`, `dark`, `pastel`, `anime` or `comic`; shared by all windows and apps |
+| `theme.wallpaperDir` | none | Folder with your own theme wallpapers (native macOS app) |
 
 Desktop app settings (tray menu): **Show/Hide widgets**, **Open dashboard**, **Lock widget positions**,
 **Start at login**, **Open data folder**, **Restart server**, **Quit**. Drag a widget by its header; positions and

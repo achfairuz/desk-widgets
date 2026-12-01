@@ -139,7 +139,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         applyWidgetConfig()
         // config.json bisa diubah dari luar (deskctl config …): terapkan widget aktif / backend baru.
         configTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.applyWidgetConfig() }
+            MainActor.assumeIsolated {
+                self?.applyWidgetConfig()
+                self?.applyThemeConfig()
+            }
         }
         setupStatusItem()
         enableLoginItemOnFirstRun()
@@ -306,6 +309,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if cfg.isEnabled("pmDialog") { PMDialogWatcher.shared.start() } else { PMDialogWatcher.shared.stop() }
         DebugLog.write("widgets aktif: \(enabled)")
         rebuildMenu()
+    }
+
+    /// theme.name di config.json diubah dari luar (web UI / deskctl): ikuti tanpa mengganti wallpaper.
+    /// auto/light/dark (khusus web) diabaikan.
+    private var appliedConfigTheme: String? = AppConfig.shared.value.themeName
+    private func applyThemeConfig() {
+        let name = AppConfig.shared.value.themeName
+        guard name != appliedConfigTheme else { return }
+        appliedConfigTheme = name
+        if let k = ThemeKind(rawValue: name ?? ""), k != ThemeManager.shared.kind {
+            ThemeManager.shared.apply(k, setWallpaper: false)
+        }
     }
 
     private func openHerdr() {

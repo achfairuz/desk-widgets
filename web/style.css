@@ -1,4 +1,5 @@
-/* DeskWidgets web UI. Soft pastel palette (see Sources/Theme.swift), light and dark. */
+/* DeskWidgets web UI. Themes: light and dark (default, follows the system), plus Pastel, Anime and Comic, which
+   port the palettes of the native app (Sources/Theme.swift, Sources/ComicKit.swift). Set on <html data-theme>. */
 
 :root {
   --bg: #f7f1ff;
@@ -29,11 +30,12 @@
   --focus: #7c4dff;
   --font: ui-rounded, "SF Pro Rounded", system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --page-bg: linear-gradient(160deg, var(--bg) 0%, var(--bg-2) 100%);
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
+  :root:not([data-theme]) {
     --bg: #17122e;
     --bg-2: #221640;
     --card: rgba(36, 27, 69, 0.86);
@@ -90,6 +92,119 @@
   color-scheme: dark;
 }
 
+/* -- Pastel (Palette.pastel: Theme.pink / lavender / cream / yellow / mint / sky / ink) ----------------- */
+
+:root[data-theme="pastel"] {
+  --bg: #fff1e0;
+  --bg-2: #eadcff;
+  --page-bg:
+    radial-gradient(circle at 12% 18%, rgba(255, 179, 199, 0.55) 0, transparent 38%),
+    radial-gradient(circle at 88% 12%, rgba(184, 222, 255, 0.7) 0, transparent 40%),
+    radial-gradient(circle at 75% 90%, rgba(196, 240, 194, 0.55) 0, transparent 38%),
+    linear-gradient(160deg, #fff1e0 0%, #eadcff 55%, #ffb3c7 100%);
+  --card: rgba(255, 255, 255, 0.8);
+  --card-solid: #ffffff;
+  --card-stroke: rgba(255, 255, 255, 0.9);
+  --ink: #5b4a6b;
+  --ink-soft: #7a6a88; /* inkSoft is ink at 60% in Swift; a solid shade keeps small text readable */
+  --line: rgba(212, 196, 255, 0.9);
+  --soft: rgba(234, 220, 255, 0.45);
+  --chip: #fff1e0;
+  --accent: #ff8fb8;
+  --accent-ink: #b8336a;
+  --accent-soft: rgba(255, 179, 199, 0.45);
+  --lavender: #d4c4ff;
+  --lavender-soft: #eadcff;
+  --sky: #b8deff;
+  --mint: #c4f0c2;
+  --yellow: #ffe38a;
+  --peach: #ffdccf;
+  --gray: #f1eaf6;
+  --sparkle: #ff8fb8;
+  --shadow: 0 4px 18px rgba(91, 74, 107, 0.14);
+  --radius: 24px;
+  color-scheme: light;
+}
+
+/* -- Anime (Palette.anime: dusk sky, translucent indigo cards, sakura pink, lantern yellow) ----------- */
+
+:root[data-theme="anime"] {
+  --bg: #1b1438;
+  --bg-2: #4a2c86;
+  --page-bg:
+    radial-gradient(circle at 80% 14%, rgba(255, 210, 122, 0.35) 0, transparent 22%),
+    radial-gradient(ellipse at 50% 120%, rgba(255, 156, 138, 0.75) 0, transparent 55%),
+    linear-gradient(180deg, #17122e 0%, #2e2357 30%, #4a2c86 60%, #b9508f 100%);
+  --card: rgba(36, 27, 69, 0.72);
+  --card-solid: #241b45;
+  --card-stroke: rgba(255, 183, 208, 0.35);
+  --ink: #fdebf3;
+  --ink-soft: #cdb8e6;
+  --line: rgba(205, 184, 230, 0.4);
+  --soft: rgba(255, 255, 255, 0.08);
+  --chip: rgba(255, 255, 255, 0.12);
+  --accent: #ff8fb8;
+  --accent-ink: #ffb7d0;
+  --accent-soft: rgba(255, 143, 184, 0.22);
+  --lavender: #8f7ad6;
+  --lavender-soft: rgba(255, 255, 255, 0.13);
+  --sky: rgba(122, 186, 255, 0.24);
+  --mint: rgba(111, 211, 184, 0.35);
+  --yellow: rgba(255, 210, 122, 0.3);
+  --peach: rgba(255, 156, 138, 0.3);
+  --gray: rgba(255, 255, 255, 0.1);
+  --danger: #ff8d9f;
+  --ok: #8fe0a8;
+  --sparkle: #ffd27a;
+  --shadow: 0 4px 18px rgba(0, 0, 0, 0.35);
+  --focus: #ffd27a;
+  --radius: 24px;
+  color-scheme: dark;
+}
+
+/* -- Comic (ComicKit.swift: paper panels, 3.5pt ink outline, hard offset shadow, halftone, captions) -- */
+
+:root[data-theme="comic"] {
+  --c-yellow: #ffe14d;
+  --c-red: #e8282b;
+  --c-blue: #1e88e5;
+  --c-cyan: #34c6f4;
+  --c-ink: #111111;
+  --c-paper: #fffdf4;
+  --bg: #ffe14d;
+  --bg-2: #ffe14d;
+  --page-bg:
+    radial-gradient(rgba(17, 17, 17, 0.16) 1.4px, transparent 1.8px) 0 0 / 10px 10px,
+    linear-gradient(115deg, #ffe14d 0%, #ffe14d 58%, #34c6f4 58.2%, #34c6f4 100%);
+  --card: #fffdf4;
+  --card-solid: #ffffff;
+  --card-stroke: #111111;
+  --ink: #111111;
+  --ink-soft: #3d3d3d;
+  --line: #111111;
+  --soft: rgba(17, 17, 17, 0.06);
+  --chip: #ffffff;
+  --accent: #e8282b;
+  --accent-ink: #c41e21;
+  --accent-soft: rgba(255, 225, 77, 0.6);
+  --lavender: #34c6f4;
+  --lavender-soft: rgba(52, 198, 244, 0.25);
+  --sky: #34c6f4;
+  --mint: #8fe388;
+  --yellow: #ffe14d;
+  --peach: #ff9c8a;
+  --gray: #e6e6e6;
+  --danger: #c41e21;
+  --ok: #1b7a32;
+  --shadow: 6px 6px 0 #111111;
+  --radius: 6px;
+  --radius-sm: 4px;
+  --focus: #1e88e5;
+  --font: "Chalkboard SE", "Comic Neue", "Comic Sans MS", ui-rounded, system-ui, sans-serif;
+  --title-font: "Avenir Next Condensed", "AvenirNextCondensed-HeavyItalic", "Arial Narrow", "Roboto Condensed", Impact, sans-serif;
+  color-scheme: light;
+}
+
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; }
 html { background: var(--bg-2); }
@@ -98,7 +213,8 @@ body {
   font-size: 15px;
   line-height: 1.45;
   color: var(--ink);
-  background: linear-gradient(160deg, var(--bg) 0%, var(--bg-2) 100%);
+  background: var(--page-bg);
+  background-attachment: fixed;
   min-height: 100vh;
   -webkit-font-smoothing: antialiased;
 }
@@ -468,3 +584,119 @@ dialog.modal-pm { border: 2px solid var(--accent); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* -- theme details ----------------------------------------------------------------------------------- */
+
+select.theme-sel { width: auto; min-height: 34px; padding: 4px 8px; border-radius: 999px; }
+
+/* sparkle in card headers (WidgetCard "✦") */
+:root[data-theme="pastel"] .card-head::after,
+:root[data-theme="anime"] .card-head::after { content: "✦"; color: var(--sparkle); opacity: 0.8; font-weight: 700; font-size: 0.8rem; }
+
+/* Anime: deeper blur behind cards, like the native app's behind-window blur */
+:root[data-theme="anime"] .card { backdrop-filter: blur(18px) saturate(1.2); }
+:root[data-theme="anime"] .btn.primary { color: #2a0f22; }
+:root[data-theme="anime"] .topbar { background: color-mix(in srgb, #17122e 70%, transparent); }
+
+/* Comic: ink outlines, hard offset shadows, halftone panels, caption-box titles, speech-bubble badges */
+:root[data-theme="comic"] body { -webkit-font-smoothing: auto; }
+:root[data-theme="comic"] .topbar {
+  background: var(--c-yellow);
+  border-bottom: 3.5px solid var(--c-ink);
+  backdrop-filter: none;
+}
+:root[data-theme="comic"] .brand,
+:root[data-theme="comic"] .modal-title,
+:root[data-theme="comic"] .pm-kind,
+:root[data-theme="comic"] .clock {
+  font-family: var(--title-font); font-weight: 900; font-style: italic; text-transform: uppercase; letter-spacing: 0.02em;
+}
+:root[data-theme="comic"] .brand { font-size: 1.45rem; }
+:root[data-theme="comic"] .backend { background: #fff; border: 2px solid var(--c-ink); color: var(--c-ink); }
+:root[data-theme="comic"] .conn { box-shadow: 0 0 0 2px var(--c-ink); }
+
+:root[data-theme="comic"] .card {
+  background-color: var(--c-paper);
+  border: 3.5px solid var(--c-ink);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+  backdrop-filter: none;
+  isolation: isolate;
+}
+/* Ben-Day dots that grow towards the bottom-right corner, like Halftone() */
+:root[data-theme="comic"] .card::before {
+  content: ""; position: absolute; inset: 0; z-index: -1; pointer-events: none; border-radius: inherit;
+  background: radial-gradient(rgba(17, 17, 17, 0.09) 1.5px, transparent 1.9px) 0 0 / 7px 7px;
+  -webkit-mask-image: linear-gradient(135deg, transparent 35%, #000 100%);
+  mask-image: linear-gradient(135deg, transparent 35%, #000 100%);
+}
+:root[data-theme="comic"] .grid > .card { margin-bottom: 24px; }
+:root[data-theme="comic"] .grid > .card:nth-child(3n + 1) { transform: rotate(-0.4deg); }
+:root[data-theme="comic"] .grid > .card:nth-child(3n + 2) { transform: rotate(0.3deg); }
+:root[data-theme="comic"] .card-title { flex: 0 1 auto; }
+:root[data-theme="comic"] .card-tools { margin-left: auto; }
+:root[data-theme="comic"] .card-title-text {
+  font-family: var(--title-font); font-weight: 900; font-style: italic; text-transform: uppercase; font-size: 1.05rem;
+  background: var(--c-yellow); padding: 0 9px; border: 2.5px solid var(--c-ink); box-shadow: 3px 3px 0 var(--c-ink);
+  transform: rotate(-1.5deg);
+}
+:root[data-theme="comic"] .card-schedule .card-title-text { background: var(--c-cyan); }
+:root[data-theme="comic"] .card-pmdialog .card-title-text { background: var(--c-red); color: #fff; }
+:root[data-theme="comic"] .card-icon { border: 2px solid var(--c-ink); border-radius: 50%; }
+:root[data-theme="comic"] .card-pmdialog.has-request { box-shadow: 0 0 0 3px var(--c-red), var(--shadow); }
+
+:root[data-theme="comic"] input:not([type="checkbox"]):not([type="radio"]),
+:root[data-theme="comic"] select,
+:root[data-theme="comic"] textarea { border: 2px solid var(--c-ink); background: #fff; }
+:root[data-theme="comic"] .btn {
+  border: 2.5px solid var(--c-ink); border-radius: 4px; background: #fff; box-shadow: 3px 3px 0 var(--c-ink);
+  font-family: var(--title-font); font-weight: 900; font-style: italic; text-transform: uppercase; letter-spacing: 0.02em;
+}
+:root[data-theme="comic"] .btn:active:not(:disabled) { transform: translate(3px, 3px); box-shadow: none; }
+:root[data-theme="comic"] .btn:hover:not(:disabled) { background: var(--c-yellow); }
+:root[data-theme="comic"] .btn.primary { background: var(--c-red); color: #fff; }
+:root[data-theme="comic"] .btn.primary:hover:not(:disabled) { background: #c41e21; }
+:root[data-theme="comic"] .btn.accent { background: var(--c-cyan); color: var(--c-ink); }
+:root[data-theme="comic"] .btn.ghost { background: transparent; box-shadow: none; }
+:root[data-theme="comic"] .icon-btn:hover { background: #fff; border-color: var(--c-ink); }
+
+:root[data-theme="comic"] .chip { border: 2px solid var(--c-ink); }
+:root[data-theme="comic"] .chip-btn[aria-pressed="true"] { background: var(--c-red); color: #fff; }
+:root[data-theme="comic"] .chip-pr { background: var(--c-cyan); }
+/* speech-bubble badges: outlined pill with a small tail */
+:root[data-theme="comic"] .badge { position: relative; border: 2px solid var(--c-ink); border-radius: 10px; margin-bottom: 4px; }
+:root[data-theme="comic"] .badge::after {
+  content: ""; position: absolute; left: 9px; bottom: -6px; width: 7px; height: 7px;
+  background: inherit; border-right: 2px solid var(--c-ink); border-bottom: 2px solid var(--c-ink);
+  transform: skewY(30deg) rotate(45deg);
+}
+:root[data-theme="comic"] .status-dibatalkan { opacity: 1; color: #555; }
+:root[data-theme="comic"] .prio { border: 2px solid currentColor; }
+
+:root[data-theme="comic"] .segmented { background: #fff; border: 2.5px solid var(--c-ink); }
+:root[data-theme="comic"] .seg[aria-pressed="true"] { background: var(--c-ink); color: var(--c-yellow); box-shadow: none; }
+:root[data-theme="comic"] .seg[aria-pressed="true"] .count { color: #fff; }
+:root[data-theme="comic"] .task,
+:root[data-theme="comic"] .event,
+:root[data-theme="comic"] .msg,
+:root[data-theme="comic"] .hist { background: #fff; border: 2px solid var(--c-ink); border-radius: 4px; }
+:root[data-theme="comic"] .event { border-left-width: 6px; }
+:root[data-theme="comic"] .event.live { background: rgba(255, 225, 77, 0.6); }
+:root[data-theme="comic"] .event.kind-audit { border-left-color: var(--c-blue); }
+:root[data-theme="comic"] .event.kind-review { border-left-color: #e0b400; }
+:root[data-theme="comic"] .event.kind-revisi { border-left-color: var(--c-red); }
+:root[data-theme="comic"] .msg-reply, :root[data-theme="comic"] .hist-reply { background: rgba(52, 198, 244, 0.18); }
+:root[data-theme="comic"] .prompt-box, :root[data-theme="comic"] .add-form { background: rgba(17, 17, 17, 0.04); border: 2px dashed var(--c-ink); border-radius: 4px; }
+:root[data-theme="comic"] .notes-text { background: #fff; }
+:root[data-theme="comic"] .ring-track { stroke: rgba(17, 17, 17, 0.1); }
+:root[data-theme="comic"] .ring-arc { stroke: var(--c-red); stroke-linecap: butt; }
+:root[data-theme="comic"] .timeline li::before { background: var(--c-red); border: 2px solid var(--c-ink); }
+
+:root[data-theme="comic"] dialog.modal { border: 3.5px solid var(--c-ink); border-radius: 6px; box-shadow: 8px 8px 0 var(--c-ink); }
+:root[data-theme="comic"] dialog.modal-pm { border-color: var(--c-red); }
+:root[data-theme="comic"] .toast { border: 2.5px solid var(--c-ink); border-left-width: 7px; border-radius: 4px; box-shadow: 4px 4px 0 var(--c-ink); }
+:root[data-theme="comic"] .set-sec { border: 2px solid var(--c-ink); border-radius: 4px; }
+
+/* single widget windows keep room for the offset shadow */
+:root[data-theme="comic"] .single-wrap { padding: 8px 14px 14px 8px; }
+:root[data-theme="comic"] .single-wrap > .card { max-height: calc(100vh - 22px); }

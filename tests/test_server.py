@@ -126,6 +126,33 @@ class EndpointTest(ServerTest):
         self.assertEqual(obj["config"]["templates"], [{"label": "Ship it", "text": "Ship it"},
                                                       {"label": "Q", "text": "Status?"}])
 
+    def test_theme_name(self):
+        st, obj, _ = self.request("GET", "/api/config")
+        self.assertEqual(st, 200)
+        self.assertEqual(obj["theme"], "")
+        cfg = self.read_json("config.json")
+        cfg["theme"] = {"wallpaperDir": "~/Pictures/walls"}
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump(cfg, f)
+        for name in ("comic", "anime", "pastel", "dark", "light", "auto"):
+            st, obj, _ = self.request("POST", "/api/config", {"key": "theme.name", "value": name})
+            self.assertEqual(st, 200, name)
+            self.assertEqual(obj["config"]["theme"], name)
+        saved = self.read_json("config.json")["theme"]
+        self.assertEqual(saved, {"wallpaperDir": "~/Pictures/walls", "name": "auto"})
+        for bad in ("neon", "", None, ["comic"], "../comic"):
+            st, _, _ = self.request("POST", "/api/config", {"key": "theme.name", "value": bad})
+            self.assertEqual(st, 400, bad)
+        st, _, _ = self.request("POST", "/api/config", {"key": "theme.wallpaperDir", "value": "/etc"})
+        self.assertEqual(st, 400)
+        # an unknown value written by hand is ignored by the UI, not echoed
+        cfg = self.read_json("config.json")
+        cfg["theme"]["name"] = "<script>"
+        with open(os.path.join(self.home, "config.json"), "w") as f:
+            json.dump(cfg, f)
+        st, obj, _ = self.request("GET", "/api/state")
+        self.assertEqual(obj["config"]["theme"], "")
+
     def test_audit_flow(self):
         st, obj, _ = self.request("POST", "/api/audit", {"area": "Web", "task": "New page", "priority": "rendah",
                                                          "estimate": "1j30", "note": "n"})

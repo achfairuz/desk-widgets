@@ -35,6 +35,7 @@ enum SelfTest {
             print("templates : \(c.templates.map { "\($0.label)=\($0.text)" }.joined(separator: " | "))")
             print("calendar  : \(c.calendarName)")
             print("wallpaper : \(c.wallpaperDir ?? "(tidak diganti)")")
+            print("tema      : \(c.themeName ?? "(bawaan)")")
             print("emulator  : adb=\(c.adbPath.isEmpty ? "(auto)" : c.adbPath) device=\(c.emulatorDevice.isEmpty ? "(auto)" : c.emulatorDevice)")
             print("default   : \(c.defaultRepo)")
             for r in c.repos { print("repo      : \(r.owner)/\(r.name) label=\(r.label)") }
