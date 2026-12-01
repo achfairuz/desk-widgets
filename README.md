@@ -1,174 +1,421 @@
+<div align="center">
+
+<img src="desktop/assets/icon.svg" width="96" height="96" alt="DeskWidgets icon">
+
 # DeskWidgets
 
-Desktop widgets for macOS that sit on your wallpaper and keep a **Claude Code "PM" session** and you in sync:
-a task board the PM updates through a CLI, today's schedule, a timer, daily notes, and a prompt box that sends
-text and screenshots straight into the PM's terminal — with popups when the PM needs your permission or an answer.
+**Desktop widgets that keep you and your Claude Code "PM" session in sync.**
 
-Built with SwiftUI, no Xcode project: `build.sh` compiles `Sources/*.swift` with `swiftc`.
-**Platform:** macOS 14+ only (SwiftUI/AppKit, EventKit). The `deskctl` CLI, the Claude Code skill and the hooks are plain
-Python/Markdown/JSON and also run on Linux; a cross-platform UI is not available yet.
+A task board your AI project manager updates through a CLI, today's schedule, a timer, daily notes, and a prompt box
+that sends text and screenshots straight into the PM's terminal, with a popup whenever the PM needs your permission
+or an answer.
 
-Note: the widget UI labels are currently in Indonesian.
+[![Latest release](https://img.shields.io/github/v/release/achfairuz/desk-widgets?include_prereleases&sort=semver)](https://github.com/achfairuz/desk-widgets/releases/latest)
+[![CI](https://github.com/achfairuz/desk-widgets/actions/workflows/ci.yml/badge.svg)](https://github.com/achfairuz/desk-widgets/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
-> **Screenshot:** _placeholder — add `docs/screenshot.png` and replace this line with_ `![DeskWidgets](docs/screenshot.png)`.
+[Download](#download) · [Installation](#installation) · [Quick start](#quick-start) ·
+[Claude Code](#connecting-to-claude-code) · [Configuration](#configuration) · [FAQ](#troubleshooting--faq)
+
+</div>
+
+![DeskWidgets on the desktop](docs/screenshots/desktop.png)
+
+<table>
+  <tr>
+    <td><img src="docs/screenshots/dashboard.png" alt="Dashboard window"></td>
+    <td><img src="docs/screenshots/pm-dialog.png" alt="PM permission popup"></td>
+  </tr>
+  <tr>
+    <td align="center">Dashboard mode</td>
+    <td align="center">PM permission popup</td>
+  </tr>
+</table>
+
+## Why
+
+When you run a Claude Code session as a project manager that hands work to other agents, the state of that work
+lives in a terminal you are not always looking at. DeskWidgets puts it on your desktop:
+
+- **You see what the PM is doing** without switching windows: tasks, status, open PRs, time spent.
+- **The PM keeps the board up to date itself.** It calls `deskctl` (a small CLI) through a Claude Code skill; you
+  never maintain the list by hand.
+- **You talk back from the desktop.** Type an instruction or paste a screenshot into the Prompt widget and it lands
+  in the PM's terminal.
+- **You never miss a question.** When the PM asks for permission or waits for an answer, a popup appears. Buttons
+  only forward *your* click; nothing is answered automatically.
+- **Everything stays on your machine.** Plain JSON files in a local folder, a server bound to `127.0.0.1`, no
+  account, no telemetry.
 
 ## Features
 
 | Widget | What it does |
 |---|---|
-| **Audit** (`audit`) | Task list with status *belum → berjalan → review → revisi → selesai / dibatalkan*, priorities, estimates, PR chips (`app #12`) that open GitHub. Updated by `deskctl audit …`. |
-| **Calendar** (`calendar`) | Month view; days with task activity get a dot. |
-| **Schedule** (`schedule`) | Today's events from macOS Calendar (EventKit). `deskctl` creates blocks in a calendar named `Audit UI` (configurable). |
+| **Tasks** (`audit`) | Task list with status *belum → berjalan → review → revisi → selesai / dibatalkan*, priorities, estimates, PR chips (`app #12`) that open GitHub. Updated by `deskctl audit …`. |
+| **Schedule** (`schedule`) | Today's time blocks created by `deskctl` (on macOS also written to Calendar). |
+| **Calendar** (`calendar`) | Month view; days with task activity get a dot (native macOS app). |
 | **Timer** (`timer`) | Countdown, started by `deskctl audit start` / `deskctl timer`. |
-| **Notes** (`notes`) | One note file per day. |
-| **Prompt** (`prompt`) | Send instructions (and pasted/dropped images) to the PM session, quick-action chips, reply history, notifications when the PM answers, reply popup with buttons for numbered choices. |
-| **PM dialog** (`pmDialog`) | Floating popup when the PM session asks for permission or asks a question. Buttons forward *your* click; nothing is ever answered automatically. |
-| **herdr** (`herdr`) | Opens/focuses herdr in Terminal (only with the herdr backend). |
-| **Emulator** (`emulator`) | Live mirror of an Android emulator via `adb` (off by default). |
+| **Notes** (`notes`) | One note file per day, with history. |
+| **Prompt** (`prompt`) | Send instructions and pasted/dropped images to the PM session, quick-action chips, reply history, numbered-choice buttons. |
+| **Messages** (`messages`) | What the PM sent back (`deskctl reply` / `deskctl notify`). |
+| **PM dialog** (`pmdialog`) | Popup when the PM session asks for permission or asks a question. |
+| **herdr** (`herdr`) | Opens/focuses herdr in Terminal (native macOS app, herdr backend only). |
+| **Emulator** (`emulator`) | Live mirror of an Android emulator via `adb` (native macOS app, off by default). |
 
-Themes: Pastel, Anime, Comic (menu bar ☁︎ → Tema).
+### Platform support
 
-## Requirements
+There are two apps that read and write the same data folder:
 
-- macOS 14 (Sonoma) or newer
-- Xcode Command Line Tools (`xcode-select --install`) — provides `swiftc` and `python3`
-- One way to reach your PM session: herdr, `tmux`, or Terminal.app / iTerm2
-- Optional: Android SDK platform-tools (`adb`) for the emulator widget
+- **Desktop app** (Windows, Linux, macOS): a [Tauri](https://tauri.app) shell around the web UI served by
+  `deskctl serve`. One small frameless window per widget that sits on your desktop, or one Dashboard window.
+- **Native macOS app**: the original SwiftUI app with Calendar integration, themes and the emulator mirror.
 
-## Install
+| Feature | Native macOS app | Desktop app on Windows | Desktop app on Linux | Desktop app on macOS |
+|---|:-:|:-:|:-:|:-:|
+| Tasks, Timer, Notes, Prompt, Messages | ✅ | ✅ | ✅ | ✅ |
+| Schedule | ✅ macOS Calendar | ✅ local `schedule.json` | ✅ local `schedule.json` | ✅ local `schedule.json` |
+| PM permission / question popup | ✅ | ✅ | ✅ | ✅ |
+| Native notifications | ✅ | ✅ | ✅ (`notify-send`) | ✅ |
+| One window per widget on the desktop | ✅ | ✅ | ✅ (depends on the window manager) | ✅ |
+| Dashboard window | – | ✅ | ✅ | ✅ |
+| Lock positions, start at login (tray) | menu bar | ✅ | ✅ | ✅ |
+| Themes (Pastel, Anime, Comic) | ✅ | – | – | – |
+| Emulator mirror, herdr window | ✅ | – | – | – |
+| Terminal backends | herdr, tmux, Terminal/iTerm2 | tmux in WSL, clipboard | herdr, tmux, clipboard | herdr, tmux, Terminal/iTerm2, clipboard |
+| Requires | macOS 14+ | Windows 10/11, Python 3.9+ | WebKitGTK 4.1, Python 3.9+ | macOS 11+, Python 3.9+ |
+
+The native macOS app's labels are in Indonesian; the web UI is in English with Indonesian available.
+
+## Download
+
+Get the files from the **[latest release](https://github.com/achfairuz/desk-widgets/releases/latest)**.
+
+| OS | File | Notes |
+|---|---|---|
+| Windows 10/11 (x64) | `DeskWidgets_<version>_x64_en-US.msi` | Installer (recommended) |
+| | `DeskWidgets_<version>_x64-setup.exe` | Per-user installer, no admin rights needed |
+| Linux (x86_64) | `DeskWidgets_<version>_amd64.AppImage` | Runs on most distributions |
+| | `DeskWidgets_<version>_amd64.deb` | Debian, Ubuntu and derivatives |
+| macOS 11+ (Intel and Apple silicon) | `DeskWidgets_<version>_universal.dmg` | Desktop app, same UI as Windows/Linux |
+| macOS 14+ (Intel and Apple silicon) | `DeskWidgets-macOS.zip` | Native SwiftUI app |
+
+The desktop app needs **Python 3.9 or newer** on every OS: it runs the bundled `deskctl serve` in the background.
+The builds are not code-signed yet, so Windows and macOS show a warning the first time (see below).
+
+## Installation
+
+### Windows
+
+1. Install **Python 3.9+** from [python.org](https://www.python.org/downloads/windows/) and tick
+   **"Add python.exe to PATH"**, or run `winget install Python.Python.3.12`.
+2. Download `DeskWidgets_<version>_x64_en-US.msi` (or the `-setup.exe`) and run it.
+3. Windows SmartScreen says *"Windows protected your PC"* because the installer is not signed yet:
+   click **More info → Run anyway**.
+4. Start **DeskWidgets** from the Start menu. A tray icon appears; the widgets open on your desktop.
+5. Install the CLI and the Claude Code skill (see [Quick start](#quick-start)):
+   ```powershell
+   git clone https://github.com/achfairuz/desk-widgets.git
+   cd desk-widgets
+   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   ```
+
+WebView2 is part of Windows 10/11; the installer downloads it if it is missing.
+
+### Linux
+
+1. Make sure Python 3.9+ is installed (`python3 --version`).
+2. Pick one:
+   - **AppImage**
+     ```bash
+     chmod +x DeskWidgets_*_amd64.AppImage
+     ./DeskWidgets_*_amd64.AppImage
+     ```
+     If it does not start or shows no tray icon, install WebKitGTK 4.1 and an AppIndicator library from your
+     distribution, e.g. on Ubuntu/Debian `sudo apt install libwebkit2gtk-4.1-0 libayatana-appindicator3-1`.
+   - **.deb** (Ubuntu 22.04+, Debian 12+): dependencies are installed for you
+     ```bash
+     sudo apt install ./DeskWidgets_*_amd64.deb      # or: sudo dpkg -i … && sudo apt -f install
+     ```
+3. Install the CLI and the Claude Code skill:
+   ```bash
+   git clone https://github.com/achfairuz/desk-widgets.git
+   cd desk-widgets
+   ./install.sh          # deskctl -> ~/.local/bin, skill -> ~/.claude/skills, optional hooks
+   ```
+
+The tray icon needs a desktop with AppIndicator / StatusNotifier support (on GNOME install the
+*AppIndicator and KStatusNotifierItem Support* extension). Widgets that "stay on the desktop" depend on your window
+manager; on Wayland compositors that do not allow this, use the Dashboard window.
+
+### macOS
+
+**Native app (recommended, macOS 14+)**
+
+1. Download `DeskWidgets-macOS.zip`, unzip it and move **DeskWidgets.app** to **Applications**.
+2. The app is not notarized yet. The first time, **right-click → Open → Open** (on macOS 15: try to open it once,
+   then **System Settings → Privacy & Security → Open Anyway**). Or remove the quarantine flag:
+   ```bash
+   xattr -dr com.apple.quarantine /Applications/DeskWidgets.app
+   ```
+3. Allow Calendar and Notifications when macOS asks. The app lives in the menu bar (cloud icon).
+4. Install the CLI and the skill: clone the repository and run `./install.sh --cli-only` (or plain `./install.sh`
+   to build the app from source instead of using the zip).
+
+**Desktop app (`.dmg`, macOS 11+)**: open the dmg, drag DeskWidgets to Applications, then follow steps 2 and 4.
+Use it if you prefer the same windows as on Windows/Linux or are on macOS older than 14.
+
+**From source**: `git clone https://github.com/achfairuz/desk-widgets.git && cd desk-widgets && ./install.sh`
+builds the native app with the Xcode Command Line Tools (`xcode-select --install`) and installs everything.
+
+## Quick start
+
+About five minutes from download to the first prompt.
+
+1. **Install** the app for your OS (above) and start it once.
+2. **Install the CLI, skill and hooks** from a clone of this repository:
+   ```bash
+   ./install.sh --hooks                                   # macOS / Linux
+   ```
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 -Hooks    # Windows
+   ```
+   The installer puts `deskctl` on your PATH, copies the Claude Code skill to `~/.claude/skills/deskwidgets`,
+   creates `config.json`, and merges the PM hooks into `~/.claude/settings.json` (a backup is made first).
+3. **Tell DeskWidgets where your PM session runs**, for example a tmux pane:
+   ```bash
+   tmux new -s pm                                         # start the PM session here: claude
+   deskctl config set-backend tmux pm:0.0
+   deskctl config set pm.cwd '["~/work/pm"]'              # folder of the PM session (popup filter)
+   ```
+   No tmux? `deskctl config set-backend clipboard` copies each prompt to the clipboard for you to paste.
+4. **Add the snippet** from [`examples/CLAUDE.md.snippet`](examples/CLAUDE.md.snippet) to the `CLAUDE.md` of your PM
+   project, then start Claude Code there (optionally with `DESKWIDGETS_ROLE=pm` in its environment).
+5. **Send your first prompt**: type *"Status?"* in the Prompt widget and press Enter. Ask the PM to do something;
+   it adds the task with `deskctl audit add …` and the Tasks widget updates within a second.
+
+## Connecting to Claude Code
+
+DeskWidgets talks to Claude Code in three ways. The installers set up all three; this is what they do.
+
+**1. The skill** (`skills/deskwidgets/SKILL.md`) teaches the PM session how to use `deskctl`: add every new task,
+move it through the statuses, mark review only with an open PR number, use repo prefixes, send `notify` for
+important news, and answer widget prompts. Manual install:
 
 ```bash
-git clone https://github.com/achfairuz/desk-widgets.git
-cd desk-widgets
-./install.sh
+mkdir -p ~/.claude/skills/deskwidgets && cp skills/deskwidgets/SKILL.md ~/.claude/skills/deskwidgets/
 ```
 
-`install.sh` will:
+**2. Hooks** raise the PM popup on every backend. Merge
+[`examples/claude-settings.hooks.json`](examples/claude-settings.hooks.json) into `~/.claude/settings.json`:
 
-1. build `DeskWidgets.app` and copy it to `/Applications` (or `~/Applications`),
-2. link `deskctl` to `~/.local/bin/deskctl`,
-3. copy the Claude Code skill to `~/.claude/skills/deskwidgets/`,
-4. create `config.json` interactively (backend, target, repos, PM folder),
-5. offer to merge the PM hooks into `~/.claude/settings.json` (backup first, other hooks untouched).
+- `Notification` → `deskctl hook` records the permission prompt / question; the popup appears.
+- `Stop`, `UserPromptSubmit`, `PostToolUse` → `deskctl hook --clear` closes it when the session moves on.
 
-Non-interactive: `./install.sh --yes --backend tmux --target pm:0.0 --repo my-org/my-app:app --pm-cwd ~/work/pm --hooks`.
-Remove with `./uninstall.sh` (add `--purge` to also delete your data).
+Only the PM session may raise popups: an event is accepted when `DESKWIDGETS_ROLE=pm` is set in that session's
+environment, when its working directory is inside one of `pm.cwd`, or when `pm.acceptAllSessions` is `true`.
+Rejected events are logged to `hook.log` in the data folder. The hook prints nothing and always exits 0, so it cannot
+disturb Claude Code. On Windows the installer writes the hook as `py -3 "C:/…/deskctl" hook`.
 
-Build only: `./build.sh` → `build/DeskWidgets.app`. The bundle id defaults to `io.github.deskwidgets.DeskWidgets`;
-override with `DESKWIDGETS_BUNDLE_ID=…`. If a DeskWidgets.app is already installed, its bundle id is reused so
-Calendar/Notification permissions and window positions survive upgrades.
+**3. CLAUDE.md**: add [`examples/CLAUDE.md.snippet`](examples/CLAUDE.md.snippet) to the PM project's `CLAUDE.md` so
+the PM uses the board from the first message:
+
+```markdown
+## DeskWidgets (task widget on my desktop)
+- I track work on the DeskWidgets desktop widget. Use the `deskwidgets` skill and the `deskctl` CLI.
+- Add every new task I give you: `deskctl audit add "<area>" "<task>" <Tinggi|Sedang|Rendah> <minutes>`.
+- …
+```
 
 ## Configuration
 
-Everything lives in `~/Library/Application Support/DeskWidgets/config.json` (or `$DESKWIDGETS_HOME/config.json`).
-Edit it with `deskctl config …`, or via menu bar ☁︎ → *Pengaturan (config.json)…*. The app reloads it within
-two seconds. Full example: [`examples/config.example.json`](examples/config.example.json).
+Everything lives in `config.json` in the data folder (see [Privacy & security](#privacy--security)). Edit it with
+`deskctl config …`, from the Dashboard, or by hand; the apps reload it within a few seconds. Full example:
+[`examples/config.example.json`](examples/config.example.json).
+
+```json
+{
+  "terminal": { "backend": "tmux", "target": "pm:0.0" },
+  "widgets": { "enabled": ["audit", "schedule", "timer", "notes", "prompt", "pmDialog"] },
+  "prompt": {
+    "prefix": "[Widget Audit #{item}]",
+    "templates": [{ "label": "Deploy", "text": "please deploy to staging" }]
+  },
+  "org": "my-org",
+  "default": "my-app",
+  "repos": [{ "owner": "my-org", "name": "my-app", "label": "app" }],
+  "pm": { "cwd": ["~/work/pm"] }
+}
+```
 
 ```bash
 deskctl config show
-deskctl config set-backend tmux pm:0.0                 # or: herdr w1:p2 | terminal "" --app iTerm2
+deskctl config set-backend tmux pm:0.0                 # or: herdr w1:p2 | terminal "" --app iTerm2 | clipboard
 deskctl config add-repo my-org/my-app app              # PR chip "app #12" -> github.com/my-org/my-app/pull/12
 deskctl config add-repo website web --owner another-org   # repos can live in different orgs
 deskctl config default-repo my-app                     # a bare "#12" means my-app#12
-deskctl config disable-widget emulator                 # hidden and no polling (no adb calls)
+deskctl config disable-widget emulator                 # hidden and no polling
 deskctl config enable-widget emulator
 deskctl config add-template "Deploy" "please deploy to staging"
 deskctl config remove-template "Buka PR"
-deskctl config set prompt.prefix "[Widget #{item}]"    # prefix of messages sent from the widget
+deskctl config set prompt.prefix "[Widget #{item}]"
 deskctl config set calendar.name "Work"
-deskctl config set emulator.adbPath ~/Library/Android/sdk/platform-tools/adb
-deskctl config set theme.wallpaperDir ~/Pictures/Wallpaper   # optional: pastel-cute.png, anime-dusk-wallpaper.png, comic-wallpaper.png
 deskctl config set pm.cwd '["~/work/pm"]'
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
-| `terminal.backend` | detected: herdr → tmux → terminal | How the widget talks to the PM session |
+| `terminal.backend` | detected: herdr → tmux → terminal (macOS) / clipboard | How the widgets reach the PM session |
 | `terminal.target` | empty | herdr pane/agent, tmux `session:window.pane`, or Terminal `""` / `"<window>:<tab>"` / `"/dev/ttys003"` |
-| `terminal.app` | `Terminal` | `Terminal` or `iTerm2` (terminal backend; tmux: app to bring forward) |
+| `terminal.app` | `Terminal` | `Terminal` or `iTerm2` (terminal backend) |
 | `terminal.herdrPath`, `terminal.herdrSocket`, `terminal.tmuxPath` | auto | Binary/socket overrides |
-| `widgets.enabled` | all except `emulator` | Active widgets |
+| `widgets.enabled` | all except `emulator` | Active widgets; the desktop app opens one window for each |
 | `prompt.prefix` | `[Widget Audit #{item}]` | `{item}` = task id; without a task the ` #{item}` part is dropped |
-| `prompt.templates` | Status?, Mulai item ini, Tandai selesai, Buka PR, Merge aja | Quick-action chips `{label, text}` |
+| `prompt.templates` | a few defaults | Quick-action chips `{label, text}` |
 | `repos`, `default`, `org` | none | PR chips; each repo `{owner, name, label}` |
-| `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `[]`, `false`, `auto` | Which sessions may raise popups via hooks (see below) |
-| `calendar.name` | `Audit UI` | Calendar used for task blocks (`· Review`, `· Revisi` variants too) |
-| `emulator.adbPath`, `emulator.device`, `emulator.avd` | auto | Emulator widget |
-| `theme.wallpaperDir` | none | Folder with theme wallpapers; empty = wallpaper is never changed |
+| `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `[]`, `false`, `auto` | Which sessions may raise popups via hooks |
+| `calendar.name` | `Audit UI` | macOS Calendar used for task blocks |
+| `emulator.adbPath`, `emulator.device`, `emulator.avd` | auto | Emulator widget (native macOS app) |
+| `theme.wallpaperDir` | none | Folder with theme wallpapers (native macOS app) |
 
-**Upgrading from the private version:** an old `config.json` (only `org`/`default`/`repos`) keeps working: the
-backend stays `herdr`, the target is read from the old `prompt.target` setting, and all widgets stay on except the
-ones you had switched off. Run `deskctl config migrate --target <pane>` once to write the new format (a backup is
-made next to the file).
+Desktop app settings (tray menu): **Show/Hide widgets**, **Open dashboard**, **Lock widget positions**,
+**Start at login**, **Open data folder**, **Restart server**, **Quit**. Drag a widget by its header; positions and
+sizes are remembered.
 
 ## Terminal backends
 
-| Backend | Send prompt | Read screen (status, replies, dialogs) | Answer dialogs from popup |
-|---|---|---|---|
-| `herdr` | `herdr agent prompt` | yes (`herdr pane read`) | yes (`send-keys` / `send-text`) |
-| `tmux` | `load-buffer` + `paste-buffer -p` (bracketed paste) + `Enter` | yes (`capture-pane`) | yes (`send-keys`) |
-| `terminal` | AppleScript `do script` (Terminal) / `write text` (iTerm2) | no — use `deskctl reply` + hooks | iTerm2: yes; Terminal.app: shows instructions + *Open terminal* |
+| Backend | OS | Send prompt | Read the PM screen | Answer popups |
+|---|---|---|---|---|
+| `herdr` | macOS, Linux | `herdr agent prompt` | yes | yes |
+| `tmux` | macOS, Linux | `load-buffer` + `paste-buffer -p` (bracketed paste) + Enter | yes (`capture-pane`) | yes (`send-keys`) |
+| `tmux` (WSL) | Windows | the same commands through `wsl tmux …`, PM session in tmux inside WSL | yes | yes |
+| `terminal` | macOS | AppleScript to Terminal.app / iTerm2 | no: use `deskctl reply` + hooks | iTerm2 yes, Terminal.app shows instructions |
+| `clipboard` | all | copies the prompt (`pbcopy`, `wl-copy`, `xclip`/`xsel`, `clip.exe`) and tells you to paste it | no: use `deskctl reply` + hooks | no |
 
-Text is never put through a shell: tmux gets it on stdin, AppleScript gets it as an `argv` item, herdr as a
-process argument. Multiline prompts are sent as a bracketed paste so newlines do not submit early. Images are sent
-as `[gambar] /path/to/file.png` lines; Claude Code reads the file.
+Text is never put through a shell: tmux gets it on stdin, AppleScript as an `argv` item, herdr as a process
+argument. Multiline prompts are sent as a bracketed paste so newlines do not submit early. Images are sent as
+`[gambar] /path/to/file.png` lines; Claude Code reads the file. When the backend cannot read the screen, the PM sends
+its answer with `deskctl reply "<text>" --item <id>` (the skill tells it to).
 
-With the `terminal` backend the widget cannot see the PM's answer, so the PM sends it with
-`deskctl reply "<text>" --item <id>` (the skill tells it to). Replies also work on the other backends.
+## Multiple repositories
 
-## PM popups with Claude Code hooks
-
-On herdr and tmux the widget reads the PM screen and shows permission/question dialogs by itself. For Terminal.app /
-iTerm2 (or to force hook-based popups everywhere with `pm.hookPopups = "always"`), install the hooks from
-[`examples/claude-settings.hooks.json`](examples/claude-settings.hooks.json) (`install.sh --hooks` merges them):
-
-- `Notification` → `deskctl hook` writes `pm-hook-event.json`; the app shows a modal popup
-  (permission prompt or "waiting for input" with a reply box).
-- `Stop`, `UserPromptSubmit`, `PostToolUse` → `deskctl hook --clear` closes it once the session moves on.
-
-Only the PM session may raise popups. A hook event is accepted when `DESKWIDGETS_ROLE=pm` is set in the PM's
-environment (any other value rejects it), or when its `cwd` is inside one of `pm.cwd`, or when
-`pm.acceptAllSessions` is `true`. Rejected events are logged to `hook.log` in the data folder. The hook prints
-nothing and always exits 0, so it cannot disturb Claude Code.
-
-## Claude Code skill
-
-`skills/deskwidgets/SKILL.md` teaches the PM session how to use `deskctl`: add every new task, mark review only with
-an open PR number, use repo prefixes for non-default repos, send `notify` for important news, answer widget prompts
-(and `deskctl reply` on the terminal backend). Add [`examples/CLAUDE.md.snippet`](examples/CLAUDE.md.snippet) to the
-`CLAUDE.md` of your PM project.
-
-## deskctl
-
-```
-deskctl audit add "<area>" "<task>" <Tinggi|Sedang|Rendah> <estimate>
-deskctl audit start|review|revise|done|cancel|set|list|resync …
-deskctl note "<text>"            deskctl timer <min> ["label"]      deskctl schedule "<title>" <HH:MM> <min>
-deskctl notify "<title>" "<body>" [--item <id>] [--url <link>]
-deskctl reply "<text>" [--item <id>]
-deskctl hook [--clear]           deskctl config …
-```
-
-Run `deskctl help` for the full list. Set `DESKWIDGETS_HOME=/some/dir` to use another data folder (handy for tests).
-
-## Privacy
-
-DeskWidgets has no network code of its own and sends nothing anywhere. All data stays in
-`~/Library/Application Support/DeskWidgets/` (`audit.json`, `notes/`, `pm-messages.json`, `prompt-history.json`,
-`prompt-images/` — pasted images are deleted after 7 days — `config.json`, `hook.log`). It talks only to the tools you
-configure: your terminal backend, macOS Calendar (EventKit), `adb` if the emulator widget is on, and your browser when
-you click a PR chip. The repository never contains your data; `.gitignore` excludes data files.
-
-## Development
+PR chips work across repositories and organizations. Give each repo a short label and refer to PRs as
+`<label>#<number>`:
 
 ```bash
-./build.sh
-DESKWIDGETS_HOME=$(mktemp -d) build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config
-build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest pr "app#12 https://github.com/o/r/pull/3"
-build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest backend "two\nlines"   # print commands, run nothing
+deskctl config add-repo my-org/mobile app
+deskctl config add-repo my-org/backend api
+deskctl config add-repo docs web --owner another-org
+deskctl config default-repo mobile                     # "#12" -> my-org/mobile#12
+deskctl audit review 7 "api#341"                       # chip "api #341" opens github.com/my-org/backend/pull/341
 ```
 
-`--selftest` never opens windows. Other checks: `hook`, `messages`, `status`, `read`, `inputstate`, `osascripts <dir>`.
+The skill tells the PM to use a prefix for every repo except the default one.
+
+## Privacy & security
+
+- **Local only.** DeskWidgets has no account, no telemetry and no cloud component. Its only network code is
+  `deskctl serve`, which listens on `127.0.0.1`, needs a random per-run token (sent as `X-DeskWidgets-Token`), checks
+  the `Host` header and refuses foreign browser origins. The desktop app passes the token to its own windows once.
+- **Your data stays in one folder**, never in the repository:
+
+  | OS | Data folder |
+  |---|---|
+  | macOS | `~/Library/Application Support/DeskWidgets` |
+  | Linux | `$XDG_DATA_HOME/deskwidgets` (default `~/.local/share/deskwidgets`) |
+  | Windows | `%APPDATA%\DeskWidgets` |
+  | any | `$DESKWIDGETS_HOME` if set |
+
+  Files: `audit.json`, `notes/`, `schedule.json`, `pm-messages.json`, `prompt-history.json`, `prompt-images/`
+  (pasted images are deleted after 7 days), `config.json`, `hook.log`, and the server token.
+- **It only talks to tools you configure**: your terminal backend, macOS Calendar (native app), `adb` if the emulator
+  widget is on, and your browser when you click a PR chip.
+- **Popups never answer for you.** A button sends exactly your click to the PM's terminal.
+
+Found a security problem? Please open a private
+[security advisory](https://github.com/achfairuz/desk-widgets/security/advisories/new) instead of an issue.
+
+## Build from source
+
+```bash
+git clone https://github.com/achfairuz/desk-widgets.git
+cd desk-widgets
+```
+
+**Native macOS app** (Xcode Command Line Tools, no Xcode project):
+
+```bash
+./build.sh                                  # -> build/DeskWidgets.app
+./build.sh --install                        # build and copy to /Applications
+DESKWIDGETS_HOME=$(mktemp -d) build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config   # headless checks
+```
+
+The bundle id defaults to `io.github.deskwidgets.DeskWidgets` (override with `DESKWIDGETS_BUNDLE_ID`); an existing
+install keeps its id so permissions and window positions survive upgrades.
+
+**Desktop app** (Rust stable, Node 18+, Python 3.9+; on Linux also
+`libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf`):
+
+```bash
+cd desktop
+npm install
+npm run dev                                 # run against ../deskctl from the checkout
+npm run build                               # installers in desktop/src-tauri/target/release/bundle/
+```
+
+See [`desktop/README.md`](desktop/README.md) for how the shell works.
+
+**Web UI only** (any OS with Python 3.9+, no build step):
+
+```bash
+./deskctl serve --open                      # Windows: python deskctl serve --open
+python3 -m unittest discover -s tests       # tests for deskctl and the server
+```
+
+Releases are built by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) when a
+`v*` tag is pushed; the files land in a draft release.
+
+## Troubleshooting / FAQ
+
+**The desktop app says "Python not found".** Install Python 3.9+ and make sure `python3` (macOS/Linux) or `py` /
+`python` (Windows) works in a new terminal. To use a specific interpreter, set `DESKWIDGETS_PYTHON` to its path.
+
+**The widgets do not appear.** Use the tray icon → *Show widgets*, or *Open dashboard*. If the tray menu says the
+server stopped, choose *Restart server*. Start `deskctl serve` in a terminal to see its error output.
+
+**The Prompt widget does nothing.** Check the backend with `deskctl config show`. For tmux, `tmux list-panes -a`
+shows valid targets (`session:window.pane`). On Windows, tmux must run inside WSL.
+
+**No popup when the PM asks for permission.** Check that the hooks are in `~/.claude/settings.json`, that the PM
+session has `DESKWIDGETS_ROLE=pm` or runs inside `pm.cwd`, and look at `hook.log` in the data folder.
+
+**Windows blocks the installer / macOS says the app is damaged.** The builds are not signed yet: use *More info → Run
+anyway* on Windows, and right-click → Open or `xattr -dr com.apple.quarantine` on macOS.
+
+**Linux: no tray icon.** Install an AppIndicator library (`libayatana-appindicator3-1`) and, on GNOME, the
+AppIndicator extension.
+
+**Can I use the native macOS app and the desktop app together?** Yes, they share the data folder, but running both
+shows every widget twice. Pick one.
+
+**Where is my data and how do I reset it?** Tray → *Open data folder*. Delete the folder to start over;
+`./uninstall.sh --purge` (macOS/Linux) does this for you.
+
+**How do I uninstall?** Remove the app like any other app. Then `./uninstall.sh` (macOS/Linux) or
+`.\install.ps1 -Uninstall` (Windows) removes `deskctl`, the skill and the hooks; your data is kept unless you add
+`--purge`.
+
+## Contributing
+
+Issues and pull requests are welcome.
+
+1. Fork and create a branch.
+2. Keep `deskctl` on the Python standard library (3.9+), and keep the native app buildable with `./build.sh`.
+3. Run the checks that CI runs: `python3 -m unittest discover -s tests`, `./build.sh` on macOS, and
+   `cargo check --manifest-path desktop/src-tauri/Cargo.toml` for the desktop app.
+4. Never commit personal data: `.gitignore` excludes the data files; use `DESKWIDGETS_HOME=$(mktemp -d)` for tests.
+5. Describe the change and how you tested it in the pull request. User-facing changes go into
+   [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
