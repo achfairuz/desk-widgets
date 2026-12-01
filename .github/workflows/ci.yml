@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python:
+    name: Python ${{ matrix.python }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python: ["3.9", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Unit tests
+        shell: bash
+        run: |
+          if [ -d tests ]; then
+            python -m unittest discover -s tests -v
+          else
+            echo "No tests/ folder yet."
+          fi
+      - name: deskctl smoke test
+        shell: bash
+        env:
+          DESKWIDGETS_HOME: ${{ runner.temp }}/deskwidgets-home
+        run: |
+          if head -n1 deskctl | grep -q python; then
+            python deskctl config show
+            python deskctl audit add "CI" "smoke test" Rendah 5
+            python deskctl audit list
+          else
+            echo "deskctl is not a Python script on this branch; skipping."
+          fi
+
+  desktop-check:
+    name: cargo check (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+      - name: Placeholder web/ when the web UI is not in this tree
+        shell: bash
+        run: |
+          # tauri.conf.json bundles ../../web and ../../deskwidgets; cargo check only needs them to exist.
+          if [ ! -d web ]; then mkdir web && echo "<!doctype html><title>placeholder</title>" > web/index.html; fi
+          if [ ! -d deskwidgets ]; then mkdir deskwidgets && touch deskwidgets/__init__.py; fi
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+      - name: cargo check
+        run: cargo check --manifest-path desktop/src-tauri/Cargo.toml --all-targets
+
+  macos-native:
+    name: Native macOS app (build.sh)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: ./build.sh
+      - name: Self-test (headless)
+        run: |
+          DESKWIDGETS_HOME="$(mktemp -d)" build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config
+          build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest pr "app#12 https://github.com/o/r/pull/3"
+
+  shell-scripts:
+    name: Installer scripts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: bash -n
+        run: for f in install.sh uninstall.sh build.sh; do bash -n "$f"; done
+      - name: install.sh on Linux (temporary HOME)
+        run: |
+          export HOME="$(mktemp -d)" DESKWIDGETS_HOME="$(mktemp -d)"
+          ./install.sh --yes --backend tmux --target pm:0.0 --repo my-org/my-app:app --hooks
+          test -L "$HOME/.local/bin/deskctl"
+          test -f "$HOME/.claude/skills/deskwidgets/SKILL.md"
+          grep -q "deskctl hook" "$HOME/.claude/settings.json"
+          ./uninstall.sh --yes
+          if grep -q "deskctl hook" "$HOME/.claude/settings.json"; then echo "hooks not removed"; exit 1; fi
+      - name: PSScriptAnalyzer (install.ps1)
+        shell: pwsh
+        run: |
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser
+          $r = Invoke-ScriptAnalyzer -Path install.ps1 -Severity Error
+          $r | Format-Table -AutoSize
+          if ($r) { exit 1 }

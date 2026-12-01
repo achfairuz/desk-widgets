@@ -1,0 +1,152 @@
+name: Release
+
+# Builds every download and attaches it to a *draft* GitHub Release:
+#   - desktop app (Tauri): Windows .msi + -setup.exe, Linux .AppImage + .deb, macOS .dmg
+#   - native macOS app (SwiftUI): DeskWidgets-macOS.zip
+# Publish the draft by hand after checking it. No secrets are required; macOS code signing is
+# used only when the optional APPLE_* secrets exist.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.2.0 (created when the draft is published)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+
+jobs:
+  draft:
+    name: Create draft release
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create (or reuse) the draft release
+        id: release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          id="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+                --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)"
+          if [ -z "$id" ]; then
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" \
+              --title "DeskWidgets ${TAG#v}" \
+              --notes "See [CHANGELOG.md](https://github.com/$GITHUB_REPOSITORY/blob/main/CHANGELOG.md) and the [installation guide](https://github.com/$GITHUB_REPOSITORY#installation). The builds are not code-signed yet: see the README for the SmartScreen / Gatekeeper steps."
+            id="$(gh api "repos/$GITHUB_REPOSITORY/releases" --paginate \
+                  --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n1)"
+          fi
+          test -n "$id"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
+
+  desktop:
+    name: Desktop app (${{ matrix.name }})
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            args: --bundles msi,nsis
+            rust_targets: ""
+          - name: Linux
+            os: ubuntu-22.04
+            args: --bundles appimage,deb
+            rust_targets: ""
+          - name: macOS
+            os: macos-latest
+            args: --target universal-apple-darwin --bundles dmg
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check that deskctl and the web UI are in the tree
+        shell: bash
+        run: |
+          for f in web/index.html deskwidgets/__init__.py deskctl; do
+            if [ ! -f "$f" ]; then
+              echo "::error::$f is missing. The desktop app bundles deskctl, deskwidgets/ and web/."
+              exit 1
+            fi
+          done
+
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_targets }}
+
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri -> target
+
+      - name: Install the Tauri CLI
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Optional macOS code signing
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          # Only export what is set: an empty APPLE_CERTIFICATE would make the bundler fail.
+          for v in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -n "${!v}" ]; then echo "$v=${!v}" >> "$GITHUB_ENV"; fi
+          done
+          if [ -z "$APPLE_CERTIFICATE" ]; then echo "No signing secrets: building an unsigned app."; fi
+
+      - name: Build and upload
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: desktop
+          tauriScript: npx tauri
+          releaseId: ${{ needs.draft.outputs.release_id }}
+          args: ${{ matrix.args }}
+
+  macos-native:
+    name: Native macOS app (SwiftUI)
+    needs: draft
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: ./build.sh
+      - name: Self-test (headless)
+        run: |
+          DESKWIDGETS_HOME="$(mktemp -d)" build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config
+          build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest pr "app#12 https://github.com/o/r/pull/3"
+      - name: Package
+        run: ditto -c -k --sequesterRsrc --keepParent build/DeskWidgets.app DeskWidgets-macOS.zip
+      - name: Upload to the draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" DeskWidgets-macOS.zip --clobber
