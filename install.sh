@@ -1,22 +1,27 @@
 #!/bin/bash
-# DeskWidgets installer: build the app, install it, link `deskctl`, install the Claude Code skill,
-# optionally merge the PM hooks into ~/.claude/settings.json, and create a first config.json.
+# DeskWidgets installer for macOS and Linux.
+#   macOS: build the native SwiftUI app and install it, link `deskctl`, install the Claude Code skill,
+#          optionally merge the PM hooks into ~/.claude/settings.json, and create a first config.json.
+#   Linux: the same without the app (use the AppImage / .deb from the Releases page for the desktop
+#          widgets): `deskctl` -> ~/.local/bin, skill -> ~/.claude/skills, optional hooks, config.json.
+#   Windows: use install.ps1.
 #
 #   ./install.sh                 interactive
 #   ./install.sh --yes           non-interactive, defaults (no hooks unless --hooks)
 # Options:
-#   --app-dir <dir>      where to put DeskWidgets.app (default /Applications, or ~/Applications if not writable)
+#   --app-dir <dir>      macOS: where to put DeskWidgets.app (default /Applications, or ~/Applications)
 #   --bin-dir <dir>      where to link deskctl (default ~/.local/bin)
 #   --hooks / --no-hooks install (or skip) the Claude Code hooks for PM permission popups
-#   --backend <herdr|tmux|terminal> --target <t> --app <Terminal|iTerm2>
+#   --backend <name> --target <t> --app <Terminal|iTerm2>   terminal backend (see README)
 #   --repo <owner/name:label>   (repeatable)   --pm-cwd <dir>   PM project folder for hook filtering
-#   --no-build           reuse build/DeskWidgets.app     --no-launch   do not open the app at the end
+#   --no-build           macOS: reuse build/DeskWidgets.app     --no-launch   do not open the app at the end
+#   --cli-only           skip the app even on macOS (CLI, skill, config and hooks only)
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
 
 YES=0; HOOKS=""; APP_DIR=""; BIN_DIR="$HOME/.local/bin"; BUILD=1; LAUNCH=1
-BACKEND=""; TARGET=""; TERM_APP=""; PM_CWD=""; REPOS=()
+BACKEND=""; TARGET=""; TERM_APP=""; PM_CWD=""; REPOS=(); CLI_ONLY=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --yes|-y) YES=1 ;;
@@ -31,7 +36,8 @@ while [[ $# -gt 0 ]]; do
     --pm-cwd) PM_CWD="$2"; shift ;;
     --no-build) BUILD=0 ;;
     --no-launch) LAUNCH=0 ;;
-    -h|--help) sed -n '2,15p' "$0"; exit 0 ;;
+    --cli-only) CLI_ONLY=1 ;;
+    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -52,31 +58,52 @@ yesno() { # yesno "<question>" <y|n>
   REPLY="${REPLY:-$d}"; [[ "$REPLY" =~ ^[Yy] ]]
 }
 
-# 1. Requirements
-say "Checking requirements"
-ver="$(sw_vers -productVersion 2>/dev/null || echo 0)"
-[[ "${ver%%.*}" -ge 14 ]] || { echo "macOS 14 (Sonoma) or newer is required (found $ver)" >&2; exit 1; }
-xcrun --find swiftc >/dev/null 2>&1 || { echo "Swift compiler not found. Install Xcode Command Line Tools: xcode-select --install" >&2; exit 1; }
-command -v python3 >/dev/null || { echo "python3 is required (comes with the Xcode Command Line Tools)" >&2; exit 1; }
+# OS: macOS installs the native app; Linux installs the CLI parts only.
+# DESKWIDGETS_INSTALL_OS=linux|macos overrides the detection (used by tests).
+OS="${DESKWIDGETS_INSTALL_OS:-}"
+if [[ -z "$OS" ]]; then
+  case "$(uname -s)" in
+    Darwin) OS=macos ;;
+    Linux) OS=linux ;;
+    *) echo "Unsupported system $(uname -s). On Windows run install.ps1 in PowerShell." >&2; exit 1 ;;
+  esac
+fi
+[[ "$OS" == linux ]] && CLI_ONLY=1
 
-# 2. Build + install the app
-if [[ -z "$APP_DIR" ]]; then
-  if [[ -w /Applications ]]; then APP_DIR=/Applications; else APP_DIR="$HOME/Applications"; fi
+# 1. Requirements
+say "Checking requirements ($OS)"
+command -v python3 >/dev/null || {
+  if [[ "$OS" == macos ]]; then echo "python3 is required (comes with the Xcode Command Line Tools: xcode-select --install)" >&2
+  else echo "python3 (3.9 or newer) is required, e.g. sudo apt install python3" >&2; fi
+  exit 1
+}
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo "Python 3.9 or newer is required (found $(python3 -V 2>&1))" >&2; exit 1; }
+if [[ $CLI_ONLY == 0 ]]; then
+  ver="$(sw_vers -productVersion 2>/dev/null || echo 0)"
+  [[ "${ver%%.*}" -ge 14 ]] || { echo "macOS 14 (Sonoma) or newer is required for the native app (found $ver); use --cli-only or the desktop app from the Releases page" >&2; exit 1; }
+  xcrun --find swiftc >/dev/null 2>&1 || { echo "Swift compiler not found. Install Xcode Command Line Tools: xcode-select --install" >&2; exit 1; }
 fi
-if [[ $BUILD == 1 ]]; then
-  say "Building DeskWidgets.app"
-  DESKWIDGETS_APP_DIR="$APP_DIR" ./build.sh
+
+# 2. Build + install the app (macOS only)
+if [[ $CLI_ONLY == 0 ]]; then
+  if [[ -z "$APP_DIR" ]]; then
+    if [[ -w /Applications ]]; then APP_DIR=/Applications; else APP_DIR="$HOME/Applications"; fi
+  fi
+  if [[ $BUILD == 1 ]]; then
+    say "Building DeskWidgets.app"
+    DESKWIDGETS_APP_DIR="$APP_DIR" ./build.sh
+  fi
+  [[ -d build/DeskWidgets.app ]] || { echo "build/DeskWidgets.app missing; run without --no-build" >&2; exit 1; }
+  say "Installing to $APP_DIR/DeskWidgets.app"
+  mkdir -p "$APP_DIR"
+  # Quit only the copy we are about to replace.
+  for pid in $(pgrep -x DeskWidgets 2>/dev/null || true); do
+    exe="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
+    if [[ "$exe" == "$APP_DIR/DeskWidgets.app/"* ]]; then kill "$pid" 2>/dev/null || true; sleep 1; fi
+  done
+  rm -rf "$APP_DIR/DeskWidgets.app"
+  cp -R build/DeskWidgets.app "$APP_DIR/DeskWidgets.app"
 fi
-[[ -d build/DeskWidgets.app ]] || { echo "build/DeskWidgets.app missing; run without --no-build" >&2; exit 1; }
-say "Installing to $APP_DIR/DeskWidgets.app"
-mkdir -p "$APP_DIR"
-# Quit only the copy we are about to replace.
-for pid in $(pgrep -x DeskWidgets 2>/dev/null || true); do
-  exe="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
-  if [[ "$exe" == "$APP_DIR/DeskWidgets.app/"* ]]; then kill "$pid" 2>/dev/null || true; sleep 1; fi
-done
-rm -rf "$APP_DIR/DeskWidgets.app"
-cp -R build/DeskWidgets.app "$APP_DIR/DeskWidgets.app"
 
 # 3. deskctl on PATH
 say "Linking deskctl -> $BIN_DIR/deskctl"
@@ -92,22 +119,32 @@ mkdir -p "$SKILL_DIR"
 cp skills/deskwidgets/SKILL.md "$SKILL_DIR/SKILL.md"
 
 # 5. First config
-DATA="${DESKWIDGETS_HOME:-$HOME/Library/Application Support/DeskWidgets}"
-CONFIG="$DATA/config.json"
-if [[ ! -f "$CONFIG" ]]; then
+# Data folder: $DESKWIDGETS_HOME, else ~/Library/Application Support/DeskWidgets (macOS) or
+# $XDG_DATA_HOME/deskwidgets, default ~/.local/share/deskwidgets (Linux). Check before running deskctl: it writes a default config.
+if [[ "$OS" == macos ]]; then DATA="${DESKWIDGETS_HOME:-$HOME/Library/Application Support/DeskWidgets}"
+else DATA="${DESKWIDGETS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/deskwidgets}"; fi
+FRESH=0; [[ -f "$DATA/config.json" ]] || FRESH=1
+CONFIG="$("$DESKCTL" config path 2>/dev/null || true)"
+[[ -n "$CONFIG" ]] || CONFIG="$DATA/config.json"
+DATA="$(dirname "$CONFIG")"
+if [[ $FRESH == 1 ]]; then
   say "Creating $CONFIG"
   mkdir -p "$DATA"
   "$DESKCTL" config show >/dev/null       # writes a neutral default
   if [[ -z "$BACKEND" ]]; then
-    def=terminal
+    def=tmux
+    [[ "$OS" == macos ]] && def=terminal
     if command -v herdr >/dev/null || [[ -x "$HOME/.local/bin/herdr" ]]; then def=herdr; elif command -v tmux >/dev/null; then def=tmux; fi
     echo "    How should the widget reach your PM (Claude Code) session?"
     echo "      herdr    - herdr pane or agent name (reads the screen: replies + permission dialogs)"
     echo "      tmux     - tmux target session:window.pane (reads the screen)"
-    echo "      terminal - Terminal.app / iTerm2 via AppleScript (no screen reading; replies via 'deskctl reply')"
+    if [[ "$OS" == macos ]]; then
+      echo "      terminal - Terminal.app / iTerm2 via AppleScript (no screen reading; replies via 'deskctl reply')"
+    fi
+    echo "      (other backends: see 'deskctl config set-backend' in the README)"
     ask "    Backend" "$def"; BACKEND="$REPLY"
   fi
-  case "$BACKEND" in herdr|tmux|terminal) ;; *) echo "unknown backend: $BACKEND" >&2; exit 2 ;; esac
+  if [[ "$BACKEND" == terminal && "$OS" != macos ]]; then echo "the terminal backend (AppleScript) is macOS only" >&2; exit 2; fi
   if [[ -z "$TARGET" ]]; then
     case "$BACKEND" in
       herdr) ask "    herdr pane id or agent name of the PM session (e.g. w1:p2)" "" ;;
@@ -175,7 +212,8 @@ PY
 fi
 
 say "Done"
-cat <<EOF
+if [[ $CLI_ONLY == 0 ]]; then
+  cat <<EOF
     App     : $APP_DIR/DeskWidgets.app   (menu bar cloud icon -> Widget / Pengaturan)
     CLI     : $DESKCTL   (try: deskctl config show)
     Skill   : $SKILL_DIR/SKILL.md
@@ -183,4 +221,15 @@ cat <<EOF
               - add examples/CLAUDE.md.snippet to the CLAUDE.md of your PM project
               - start your PM session with DESKWIDGETS_ROLE=pm (or set pm.cwd) so only PM pops up dialogs
 EOF
-if [[ $LAUNCH == 1 ]] && yesno "Open DeskWidgets now?" y; then open "$APP_DIR/DeskWidgets.app"; fi
+  if [[ $LAUNCH == 1 ]] && yesno "Open DeskWidgets now?" y; then open "$APP_DIR/DeskWidgets.app"; fi
+else
+  cat <<EOF
+    CLI     : $DESKCTL   (try: deskctl config show)
+    Data    : $DATA
+    Skill   : $SKILL_DIR/SKILL.md
+    Next    : - get the desktop app (AppImage / .deb / .dmg) from
+                https://github.com/achfairuz/desk-widgets/releases/latest
+              - add examples/CLAUDE.md.snippet to the CLAUDE.md of your PM project
+              - start your PM session with DESKWIDGETS_ROLE=pm (or set pm.cwd) so only PM pops up dialogs
+EOF
+fi

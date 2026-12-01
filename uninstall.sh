@@ -1,5 +1,6 @@
 #!/bin/bash
-# Remove DeskWidgets: app, deskctl link, Claude Code skill and hooks. Your data folder is kept unless --purge.
+# Remove DeskWidgets (macOS / Linux): app, deskctl link, Claude Code skill and hooks. Data is kept unless --purge.
+# Windows: install.ps1 -Uninstall. The desktop app (msi/exe/deb/AppImage/dmg) is removed like any other app.
 #   ./uninstall.sh [--yes] [--purge] [--app-dir <dir>] [--bin-dir <dir>]
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -11,7 +12,7 @@ while [[ $# -gt 0 ]]; do
     --purge) PURGE=1 ;;
     --app-dir) APP_DIRS=("$2"); shift ;;
     --bin-dir) BIN_DIR="$2"; shift ;;
-    -h|--help) sed -n '2,3p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,4p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
@@ -57,7 +58,8 @@ print("removed DeskWidgets hooks from", path)
 PY
 fi
 
-DATA="${DESKWIDGETS_HOME:-$HOME/Library/Application Support/DeskWidgets}"
+if [[ "$(uname -s)" == Darwin ]]; then DATA="${DESKWIDGETS_HOME:-$HOME/Library/Application Support/DeskWidgets}"
+else DATA="${DESKWIDGETS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/deskwidgets}"; fi
 if [[ $PURGE == 1 && -d "$DATA" ]] && confirm "Delete all DeskWidgets data in $DATA (tasks, notes, history)?"; then
   rm -rf "$DATA" && echo "removed $DATA"
 else
