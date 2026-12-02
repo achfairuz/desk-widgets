@@ -26,6 +26,7 @@
     "cwd": ["~/work/pm"],
     "hookPopups": "auto"
   },
+  "agents": { "enabled": true, "interval": 5, "kinds": ["trust", "permission"], "notify": true },
   "calendar": { "name": "Audit UI" },
   "emulator": { "adbPath": "", "device": "", "avd": "" },
   "theme": { "wallpaperDir": "" }

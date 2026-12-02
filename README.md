@@ -16,7 +16,8 @@ or an answer.
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 [Download](#download) · [Installation](#installation) · [Quick start](#quick-start) ·
-[Claude Code](#connecting-to-claude-code) · [Configuration](#configuration) · [FAQ](#troubleshooting--faq)
+[Claude Code](#connecting-to-claude-code) · [Agents waiting](#agents-waiting-for-you) · [Configuration](#configuration) ·
+[FAQ](#troubleshooting--faq)
 
 </div>
 
@@ -60,6 +61,7 @@ lives in a terminal you are not always looking at. DeskWidgets puts it on your d
 | **Prompt** (`prompt`) | Send instructions and pasted/dropped images to the PM session, quick-action chips, reply history, numbered-choice buttons. |
 | **Messages** (`messages`) | What the PM sent back (`deskctl reply` / `deskctl notify`). |
 | **PM dialog** (`pmdialog`) | Popup when the PM session asks for permission or asks a question. |
+| **Agents waiting** (`agents`) | Popup when *another* agent (Claude Code in a herdr pane) waits for you: folder trust, a permission prompt, or a question. [More](#agents-waiting-for-you) |
 | **herdr** (`herdr`) | Opens/focuses herdr in Terminal (native macOS app, herdr backend only). |
 | **Emulator** (`emulator`) | Live mirror of an Android emulator via `adb` (native macOS app, off by default). |
 
@@ -76,6 +78,7 @@ There are two apps that read and write the same data folder:
 | Tasks, Timer, Notes, Prompt, Messages | ✅ | ✅ | ✅ | ✅ |
 | Schedule | ✅ macOS Calendar | ✅ local `schedule.json` | ✅ local `schedule.json` | ✅ local `schedule.json` |
 | PM permission / question popup | ✅ | ✅ | ✅ | ✅ |
+| "Agent needs you" popup (herdr agents) | ✅ | – (herdr does not run on Windows) | ✅ | ✅ |
 | Native notifications | ✅ | ✅ | ✅ (`notify-send`) | ✅ |
 | One window per widget on the desktop | ✅ | ✅ | ✅ (depends on the window manager) | ✅ |
 | Dashboard window | – | ✅ | ✅ | ✅ |
@@ -335,6 +338,7 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `prompt.templates` | a few defaults | Quick-action chips `{label, text}` |
 | `repos`, `default`, `org` | none | PR chips; each repo `{owner, name, label}` |
 | `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `[]`, `false`, `auto` | Which sessions may raise popups via hooks |
+| `agents.enabled`, `agents.interval`, `agents.kinds`, `agents.notify` | `true`, `5`, `["trust", "permission"]`, `true` | ["Agent needs you"](#agents-waiting-for-you): on/off, seconds between checks, dialog kinds (`trust`, `permission`, `choice`, `other`), system notification |
 | `calendar.name` | `Audit UI` | macOS Calendar used for task blocks |
 | `emulator.adbPath`, `emulator.device`, `emulator.avd` | auto | Emulator widget (native macOS app) |
 | `theme.name` | none (Auto) | `auto`, `light`, `dark`, `pastel`, `anime` or `comic`; shared by all windows and apps |
@@ -358,6 +362,51 @@ Text is never put through a shell: tmux gets it on stdin, AppleScript as an `arg
 argument. Multiline prompts are sent as a bracketed paste so newlines do not submit early. Images are sent as
 `[gambar] /path/to/file.png` lines; Claude Code reads the file. When the backend cannot read the screen, the PM sends
 its answer with `deskctl reply "<text>" --item <id>` (the skill tells it to).
+
+## Agents waiting for you
+
+When the PM hands work to other agents in their own terminal panes, those agents sometimes stop and wait for *you*:
+Claude Code asks *"Is this a project you trust? … Yes, I trust this folder"* in a new folder, asks *"Do you want to
+proceed?"* before a command, or shows another menu. The PM must not answer these for you, so DeskWidgets tells you
+instead: a notification and an **"Agent needs you"** popup with the agent's name, its workspace/tab, the kind of
+dialog and one or two lines from the screen.
+
+- **Open pane** focuses that pane (`herdr agent focus <pane>`; the macOS app also brings the herdr Terminal window
+  forward). If that fails, the command is copied so you can run it yourself.
+- **Dismiss** hides the popup until the same pane shows a different kind of dialog.
+- The popup disappears by itself as soon as the agent is no longer blocked, wherever you answered.
+- One popup and one notification per (pane, dialog kind): no repeats while the same dialog waits.
+
+Dialog kinds: `trust` (folder trust), `permission` (tool/command permission), `choice` (any other menu or question,
+for example *"Background work is running"* when a session exits), `other` (blocked, but the screen shows no known
+dialog). By default only `trust` and `permission` raise a popup; turn the others on with
+`deskctl config set agents.kinds '["trust","permission","choice","other"]'`.
+
+It is **read-only**: DeskWidgets only lists panes and reads their visible screen (`herdr pane list`, `agent list`,
+`workspace list`, `tab list`, `pane read --source visible`). It never types or sends keys to an agent's pane.
+
+Where it runs: `deskctl serve` (web UI and desktop app) and the native macOS app check every few seconds by
+themselves. Without either, run the watcher in a terminal:
+
+```bash
+deskctl agents --once                  # check once and list waiting agents (add --json for scripts)
+deskctl agents                         # the saved list, without checking
+deskctl agents dismiss <id|pane>       # hide one popup
+deskctl agents open <id|pane>          # focus its pane in herdr
+deskctl watch-agents                   # keep checking (every agents.interval seconds) and notify; Ctrl+C stops
+```
+
+```bash
+deskctl config set agents.enabled false                   # turn it off everywhere
+deskctl config set agents.interval 10                     # seconds between checks (minimum 2)
+deskctl config set agents.kinds '["trust","permission","choice"]'  # also other menus/questions (default: trust, permission)
+deskctl config set agents.notify false                    # popup only, no system notification
+```
+
+Backends: only **herdr** can tell which agent is blocked, so detection needs herdr (it is used whenever herdr is
+installed, even if the PM itself runs in tmux). tmux, Terminal.app/iTerm2 and clipboard report *"not supported"*;
+`deskwidgets/agents.py` has a small source interface (`scan()`, `open_command()`) for adding more. The state is
+shared by all apps in `agent-attention.json` in the data folder.
 
 ## Multiple repositories
 
@@ -388,11 +437,12 @@ The skill tells the PM to use a prefix for every repo except the default one.
   | Windows | `%APPDATA%\DeskWidgets` |
   | any | `$DESKWIDGETS_HOME` if set |
 
-  Files: `audit.json`, `notes/`, `schedule.json`, `pm-messages.json`, `prompt-history.json`, `prompt-images/`
+  Files: `audit.json`, `notes/`, `schedule.json`, `pm-messages.json`, `prompt-history.json`, `agent-attention.json`, `prompt-images/`
   (pasted images are deleted after 7 days), `config.json`, `hook.log`, and the server token.
 - **It only talks to tools you configure**: your terminal backend, macOS Calendar (native app), `adb` if the emulator
   widget is on, and your browser when you click a PR chip.
-- **Popups never answer for you.** A button sends exactly your click to the PM's terminal.
+- **Popups never answer for you.** A button sends exactly your click to the PM's terminal. The "Agent needs you"
+  popup does not even do that: it only reads other agents' panes and can focus them.
 
 Found a security problem? Please open a private
 [security advisory](https://github.com/achfairuz/desk-widgets/security/advisories/new) instead of an issue.
@@ -459,6 +509,10 @@ AppIndicator extension.
 
 **Can I use the native macOS app and the desktop app together?** Yes, they share the data folder, but running both
 shows every widget twice. Pick one.
+
+**No "Agent needs you" popup.** Run `deskctl agents --once`: it prints the problem (for example *herdr not found* or
+*not supported for the tmux backend*) or the waiting agents it sees. Check `agents.enabled` with
+`deskctl config show`, and that herdr marks the pane as blocked (`herdr pane list`).
 
 **Where is my data and how do I reset it?** Tray → *Open data folder*. Delete the folder to start over;
 `./uninstall.sh --purge` (macOS/Linux) does this for you.

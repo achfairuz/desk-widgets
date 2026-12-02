@@ -11,7 +11,10 @@
   desktop shell (tauri://localhost, http(s)://tauri.localhost); cross-site requests are refused (CSRF).
 - GET /api/events streams Server-Sent Events: `change` {"topics": [...]} when data files change, `notify`
   {"title", "body"} for desktop notifications (the Windows shell shows these), `pmdialog` {"open": true, "id",
-  "type", "message"} / {"open": false, "id"} when a PM popup appears or closes, `ping` keep-alives.
+  "type", "message"} / {"open": false, "id"} when a PM popup appears or closes, `agents` {"open": bool, "count"}
+  when the list of agents waiting for the user changes, `ping` keep-alives.
+- A second thread runs the agent detector (deskwidgets/agents.py) every `agents.interval` seconds unless
+  `agents.enabled` is false; it only reads panes.
 """
 
 import argparse
@@ -31,7 +34,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, unquote
 
-from . import VERSION, backends, core
+from . import VERSION, agents, backends, core
 
 DEFAULT_PORT = 47823
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "web")
@@ -41,7 +44,7 @@ TAURI_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://tauri.l
 # Widgets of the web UI → config.json widgets.enabled ids.
 WEB_WIDGETS = [
     ("audit", "audit"), ("schedule", "schedule"), ("timer", "timer"), ("notes", "notes"), ("prompt", "prompt"),
-    ("messages", "prompt"), ("pmdialog", "pmDialog"), ("herdr", "herdr"), ("emulator", "emulator"),
+    ("messages", "prompt"), ("pmdialog", "pmDialog"), ("agents", "agents"), ("herdr", "herdr"), ("emulator", "emulator"),
 ]
 UNSUPPORTED = ("emulator", "herdr")  # need the macOS app (adb mirror / herdr window)
 
@@ -52,6 +55,8 @@ def web_widgets(c):
     out = []
     for wid, cid in WEB_WIDGETS:
         enabled = cid in on or (wid == "schedule" and "calendar" in on)
+        if wid == "agents":  # not a widgets.enabled id: switched by agents.enabled
+            enabled = agents.settings(c)["enabled"]
         supported = wid not in UNSUPPORTED
         if wid == "herdr" and e["backend"] != "herdr":
             enabled = False
@@ -168,11 +173,14 @@ class Hub(object):
     TOPICS = {
         "audit": ("audit.json",), "config": ("config.json",), "messages": ("pm-messages.json",),
         "history": ("prompt-history.json",), "dialog": ("pm-hook-event.json",), "timer": ("timer-state.json",),
-        "schedule": ("schedule.json",),
+        "schedule": ("schedule.json",), "agents": ("agent-attention.json",),
     }
 
-    def __init__(self, interval=0.5):
+    def __init__(self, interval=0.5, agent_runner=None):
         self.interval = interval
+        self.agent_runner = agent_runner
+        self.agents_next = 0.0
+        self.agents_open = None
         self.clients = []
         self.lock = threading.Lock()
         self.stopped = threading.Event()
@@ -190,6 +198,15 @@ class Hub(object):
     def start(self):
         self._scan(initial=True)
         self.thread.start()
+        # Agent detection calls herdr (up to a few seconds): its own thread, so file changes stay instant.
+        threading.Thread(target=self._agents_run, name="deskwidgets-agents", daemon=True).start()
+
+    def _agents_run(self):
+        while not self.stopped.wait(0.5):
+            try:
+                self._agents_tick()
+            except Exception as e:  # keep watching whatever happens
+                sys.stderr.write("deskctl serve: agent watcher error: %s\n" % e)
 
     def stop(self):
         self.stopped.set()
@@ -251,6 +268,8 @@ class Hub(object):
             self._new_messages()
         if "dialog" in changed:
             self._new_dialog()
+        if "agents" in changed:
+            self._agents_changed()
         self._timer_check()
 
     def _os_level(self):
@@ -283,6 +302,27 @@ class Hub(object):
             if self.known_dialog:
                 self.broadcast("pmdialog", {"open": False, "id": self.known_dialog})
             self.known_dialog = None
+
+    def _agents_tick(self):
+        """Run the agent detector when it is due (its own interval, not the file-watch interval)."""
+        now = time.time()
+        if now < self.agents_next:
+            return
+        try:
+            c = core.load_config()
+        except core.DeskError:
+            c = {}
+        s = agents.settings(c)
+        self.agents_next = now + s["interval"]
+        agents.scan_once(c, runner=self.agent_runner, os_level=self._os_level())
+
+    def _agents_changed(self):
+        st = agents.read_state()
+        open_ = [a for a in st["alerts"] if not a.get("dismissed")]
+        sig = tuple(sorted(a["id"] for a in open_))
+        if sig != self.agents_open:
+            self.agents_open = sig
+            self.broadcast("agents", {"open": bool(open_), "count": len(open_)})
 
     def _timer_check(self):
         st = core.timer_state()
@@ -596,6 +636,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"dialog": core.hook_dialog(be.can_send_keys, be.can_read)})
         if route == ("POST", "/dialog/answer"):
             return self._answer(self._json_body())
+        if route == ("GET", "/agents"):
+            return self._json(agents.public(agents.read_state()))
+        m = re.fullmatch(r"/agents/([A-Za-z0-9]{1,40})/(dismiss|open)", p)
+        if m and method == "POST":
+            self._json_body()
+            if m.group(2) == "dismiss":
+                agents.dismiss(m.group(1))
+                return self._json({"ok": True, "agents": agents.public(agents.read_state())})
+            a, err, line = agents.open_pane(m.group(1))
+            if err:
+                return self._json({"ok": False, "error": err, "command": line}, 502)
+            return self._json({"ok": True, "command": line})
         raise HTTPError(404, "no such endpoint")
 
     def _state(self):
@@ -608,6 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             "noteDates": core.notes_dates(), "schedule": core.schedule_events(),
             "messages": core.messages_read(), "history": history_view(),
             "dialog": core.hook_dialog(be.can_send_keys, be.can_read),
+            "agents": agents.public(agents.read_state()),
         }
 
     def _audit_action(self, iid, action, b):
@@ -742,10 +795,10 @@ def write_token(token, token_file=None):
     return p
 
 
-def make_server(host="127.0.0.1", port=DEFAULT_PORT, token=None, interval=0.5):
+def make_server(host="127.0.0.1", port=DEFAULT_PORT, token=None, interval=0.5, agent_runner=None):
     """Build (server, hub) without serving; used by `main` and the tests."""
     core.ensure_dir()
-    hub = Hub(interval)
+    hub = Hub(interval, agent_runner)
     srv = Server((host, port), token or secrets.token_urlsafe(32), hub)
     return srv, hub
 

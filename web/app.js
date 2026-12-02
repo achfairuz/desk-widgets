@@ -6,6 +6,7 @@ import { button, field, modal, toast, empty, toastHost } from "./ui.js";
 import { createAudit } from "./w-audit.js";
 import { createSchedule, createTimer, createNotes, createMessages, createPmDialog, dialogContent } from "./w-misc.js";
 import { createPrompt, draft } from "./w-prompt.js";
+import { createAgents, syncAgentPopup } from "./w-agents.js";
 
 const FACTORIES = {
   audit: createAudit,
@@ -15,6 +16,7 @@ const FACTORIES = {
   prompt: createPrompt,
   messages: createMessages,
   pmdialog: createPmDialog,
+  agents: createAgents,
 };
 const DASHBOARD_ORDER = ["pmdialog", "audit", "prompt", "timer", "schedule", "notes", "messages"];
 const CONFIG_WIDGETS = ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog", "herdr", "emulator"];
@@ -241,6 +243,8 @@ function render(topics) {
     }
   }
   syncDialog(vis);
+  // The dashboard shows waiting agents as a corner popup; the desktop app opens ?widget=agents as its own popup window.
+  syncAgentPopup(state, ctx, !single && vis.has("agents"));
 }
 
 function build(ids, vis) {

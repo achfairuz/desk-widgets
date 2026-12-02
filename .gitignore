@@ -18,6 +18,7 @@ pm-hook-event.json
 prompt-history.json
 timer-command.json
 timer-state.json
+agent-attention.json
 schedule.json
 serve-token
 prompt-images/

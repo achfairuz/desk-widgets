@@ -103,8 +103,14 @@ class EndpointTest(ServerTest):
         st, obj, _ = self.request("POST", "/api/config", {"key": "widgets.enabled", "value": ["audit", "notes"]})
         self.assertEqual(st, 200)
         vis = [w["id"] for w in obj["widgets"] if w["visible"]]
-        self.assertEqual(vis, ["audit", "notes"])
+        # "agents" is switched by agents.enabled (default on), not by widgets.enabled.
+        self.assertEqual(vis, ["audit", "notes", "agents"])
         self.assertEqual(self.read_json("config.json")["widgets"]["enabled"], ["audit", "notes"])
+        c = self.read_json("config.json")
+        c["agents"] = {"enabled": False}
+        self.write_json("config.json", c)
+        st, obj, _ = self.request("GET", "/api/state")
+        self.assertEqual([w["id"] for w in obj["widgets"] if w["visible"]], ["audit", "notes"])
 
     def test_config_limited_keys(self):
         st, obj, _ = self.request("POST", "/api/config", {"key": "pm.acceptAllSessions", "value": True})

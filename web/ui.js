@@ -10,6 +10,7 @@ export const ICONS = {
   prompt: "✉",
   messages: "☖",
   pmdialog: "!",
+  agents: "⚑",
 };
 
 /** A widget card: <section> with a heading, optional header actions and a body. */
