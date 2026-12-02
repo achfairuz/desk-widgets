@@ -25,7 +25,7 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_window_state::{AppHandleExt as _, StateFlags};
 
 /// Widgets that get their own desktop window: (id, title, default width, default height).
-/// `pmdialog` is not here: it is a popup opened by the server (`pmdialog` event).
+/// `pmdialog` and `agents` are not here: they are popups opened on server events (`pmdialog`, `agents`).
 const WIDGETS: &[(&str, &str, f64, f64)] = &[
     ("audit", "Tasks", 380.0, 520.0),
     ("schedule", "Schedule", 320.0, 360.0),
@@ -38,6 +38,8 @@ const WIDGETS: &[(&str, &str, f64, f64)] = &[
 ];
 const DEFAULT_PORT: u16 = 47615;
 const PM_DIALOG: &str = "pmdialog";
+/// Popup listing coding agents in other terminal panes that wait for the user (`agents` event).
+const AGENTS: &str = "agents";
 const DASHBOARD: &str = "dashboard";
 const WIDGET_PREFIX: &str = "widget-";
 const PYTHON_DOWNLOAD: &str = "https://www.python.org/downloads/";
@@ -246,6 +248,9 @@ fn boot(app: AppHandle, start_dashboard: bool) {
     if dialog_pending(&app) {
         pm_dialog(&app, true);
     }
+    if agents_pending(&app) {
+        agents_popup(&app, true);
+    }
     spawn_event_thread(&app);
     spawn_monitor(&app);
 }
@@ -369,6 +374,28 @@ fn dialog_pending(app: &AppHandle) -> bool {
     let Some((base, token)) = conn(app) else { return false };
     server::get_json(&base, &token, "/api/dialog")
         .map(|v| v.get("dialog").map(|d| d.is_object()).unwrap_or(false))
+        .unwrap_or(false)
+}
+
+/// True when an agent waits for the user and its popup was not dismissed (and detection is on).
+fn agents_pending(app: &AppHandle) -> bool {
+    let Some((base, token)) = conn(app) else { return false };
+    server::get_json(&base, &token, "/api/agents")
+        .map(|v| {
+            let on = v
+                .get("settings")
+                .and_then(|s| s.get("enabled"))
+                .and_then(|e| e.as_bool())
+                .unwrap_or(true);
+            on && v
+                .get("alerts")
+                .and_then(|a| a.as_array())
+                .map(|a| {
+                    a.iter()
+                        .any(|x| !x.get("dismissed").and_then(|d| d.as_bool()).unwrap_or(false))
+                })
+                .unwrap_or(false)
+        })
         .unwrap_or(false)
 }
 
@@ -501,7 +528,16 @@ fn open_dashboard(app: &AppHandle) {
 
 /// Popup for the PM permission / question dialog. Always on top and focused.
 fn pm_dialog(app: &AppHandle, open: bool) {
-    if let Some(w) = app.get_webview_window(PM_DIALOG) {
+    popup(app, PM_DIALOG, "DeskWidgets - PM needs you", 480.0, 380.0, open);
+}
+
+fn agents_popup(app: &AppHandle, open: bool) {
+    popup(app, AGENTS, "DeskWidgets - Agent needs you", 440.0, 360.0, open);
+}
+
+/// Shows (or hides) a frameless always-on-top popup window with one widget page (`?widget=<label>`).
+fn popup(app: &AppHandle, label: &str, title: &str, width: f64, height: f64, open: bool) {
+    if let Some(w) = app.get_webview_window(label) {
         if open {
             let _ = w.show();
             let _ = w.unminimize();
@@ -516,10 +552,10 @@ fn pm_dialog(app: &AppHandle, open: bool) {
         return;
     }
     let Some((base, token)) = conn(app) else { return };
-    let Some(url) = page_url(&base, &token, Some(PM_DIALOG)) else { return };
-    let built = WebviewWindowBuilder::new(app, PM_DIALOG, WebviewUrl::External(url))
-        .title("DeskWidgets - PM needs you")
-        .inner_size(480.0, 380.0)
+    let Some(url) = page_url(&base, &token, Some(label)) else { return };
+    let built = WebviewWindowBuilder::new(app, label, WebviewUrl::External(url))
+        .title(title)
+        .inner_size(width, height)
         .min_inner_size(320.0, 200.0)
         .center()
         .decorations(false)
@@ -542,7 +578,7 @@ fn pm_dialog(app: &AppHandle, open: bool) {
             });
             let _ = win.set_focus();
         }
-        Err(e) => eprintln!("deskwidgets: cannot open PM dialog: {e}"),
+        Err(e) => eprintln!("deskwidgets: cannot open popup {label}: {e}"),
     }
 }
 
@@ -552,8 +588,8 @@ fn reload_windows(app: &AppHandle) {
     for (label, w) in app.webview_windows() {
         let widget = if label == DASHBOARD {
             None
-        } else if label == PM_DIALOG {
-            Some(PM_DIALOG.to_string())
+        } else if label == PM_DIALOG || label == AGENTS {
+            Some(label.to_string())
         } else if let Some(id) = label.strip_prefix(WIDGET_PREFIX) {
             Some(id.to_string())
         } else {
@@ -628,13 +664,18 @@ fn handle_event(app: &AppHandle, name: &str, data: &serde_json::Value) {
             let open = data.get("open").and_then(|v| v.as_bool()).unwrap_or(true);
             pm_dialog(app, open);
         }
+        // `agents` {open, count}: the list of agents waiting for the user changed.
+        "agents" => {
+            let open = data.get("open").and_then(|v| v.as_bool()).unwrap_or(true);
+            agents_popup(app, open && agents_pending(app));
+        }
         "config" => {
             refresh_enabled(app);
             apply_windows(app, false);
         }
         // `change` {topics: [...]}: a data file changed. Topics: audit, config, messages, history,
-        // dialog, timer, schedule. The pages refresh themselves; the shell only reacts to config
-        // (which widgets exist) and dialog (PM popup).
+        // dialog, timer, schedule, agents. The pages refresh themselves; the shell only reacts to
+        // config (which widgets exist) and dialog (PM popup); the agent popup follows `agents`.
         "change" => {
             let topics: Vec<&str> = data
                 .get("topics")
@@ -799,7 +840,7 @@ fn main() {
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(StateFlags::POSITION | StateFlags::SIZE)
-                .with_denylist(&[PM_DIALOG])
+                .with_denylist(&[PM_DIALOG, AGENTS])
                 .build(),
         )
         .setup(move |app| {
