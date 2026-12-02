@@ -27,6 +27,7 @@
     "hookPopups": "auto"
   },
   "agents": { "enabled": true, "interval": 5, "kinds": ["trust", "permission"], "notify": true },
+  "conflicts": { "enabled": true, "interval": 300, "notify": true },
   "calendar": { "name": "Audit UI" },
   "emulator": { "adbPath": "", "device": "", "avd": "" },
   "theme": { "wallpaperDir": "" }

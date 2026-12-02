@@ -12,6 +12,8 @@ import Foundation
 // - status   : status agent lewat backend saat ini
 // - agents [file]: jenis dialog dari layar di file; tanpa file: pindai pane herdr yang blocked (hanya baca, state
 //              tidak ditulis)
+// - conflicts: PR yang dipantau dari audit.json (owner/repo) + uji aturan konflik (classify/merge) tanpa gh dan
+//              tanpa menulis state; `conflicts check`: cek sungguhan lewat gh (menulis pr-conflicts.json di folder data)
 enum SelfTest {
     static func runIfRequested() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -42,6 +44,40 @@ enum SelfTest {
             print("default   : \(c.defaultRepo)")
             for r in c.repos { print("repo      : \(r.owner)/\(r.name) label=\(r.label)") }
             print("message   : \(PromptStore.message(item: "7", text: "halo\nbaris 2", images: ["/tmp/a b.png"]).debugDescription)")
+        case "conflicts":
+            for t in PRConflicts.targets() { print("target #\(t.item) \(t.pr) -> \(t.owner)/\(t.repo)#\(t.number)") }
+            var fails = 0
+            func expect(_ ok: Bool, _ what: String) { print((ok ? "ok   " : "GAGAL ") + what); if !ok { fails += 1 } }
+            let pr = { (m: Any, ms: String, st: String, merged: Bool) -> String in
+                PRConflicts.classify(["mergeable": m, "mergeable_state": ms, "state": st, "merged": merged]).state }
+            expect(pr(false, "dirty", "open", false) == "conflict", "dirty -> conflict")
+            expect(pr(NSNull(), "dirty", "open", false) == "conflict", "null + dirty -> conflict")
+            expect(pr(true, "clean", "open", false) == "clean", "clean -> clean")
+            expect(pr(NSNull(), "unknown", "open", false) == "unknown", "null -> unknown")
+            expect(pr(NSNull(), "unknown", "closed", true) == "merged", "merged -> merged")
+            expect(pr(false, "dirty", "closed", false) == "closed", "closed -> closed")
+            let t = [PRConflicts.Target(item: "2", pr: "app#12", owner: "o", repo: "app", number: "12")]
+            let a = PRConflicts.merge([], t, ["app#12": ["state": "conflict"]], now: "T1")
+            expect(a.fresh.count == 1, "konflik baru -> notifikasi")
+            let b = PRConflicts.merge(a.entries, t, ["app#12": ["state": "conflict"]], now: "T2")
+            expect(b.fresh.isEmpty && b.entries[0]["since"] as? String == "T1", "konflik sama -> tidak notifikasi lagi")
+            let n = PRConflicts.merge(b.entries, t, ["app#12": ["state": "unknown"]], now: "T3")
+            expect(n.entries[0]["state"] as? String == "conflict", "null -> state lama")
+            let e = PRConflicts.merge(b.entries, t, ["app#12": ["error": "404"]], now: "T3")
+            expect(e.entries[0]["state"] as? String == "conflict", "gagal -> state lama")
+            let c2 = PRConflicts.merge(b.entries, t, ["app#12": ["state": "clean"]], now: "T4")
+            expect(c2.entries[0]["state"] as? String == "clean", "bersih -> badge hilang")
+            expect(PRConflicts.merge(b.entries, [], [:]).entries.isEmpty, "tidak dipantau lagi -> dibuang")
+            expect(PRConflicts.keys(status: "selesai", pr: "app#12").isEmpty, "selesai -> tidak dipantau")
+            if fails > 0 { return 1 }
+            if arg == "check" {
+                let fresh = PRConflicts.check(PRConflicts.settings())
+                let st = PRConflicts.readState()
+                print("problem   : \(st["problem"] as? String ?? "-")  checkedAt=\(st["checkedAt"] as? String ?? "-")  baru=\(fresh.count)")
+                for e in PRConflicts.entries(st) {
+                    print("#\(PRConflicts.itemID(e)) \(e["pr"] as? String ?? "") \(e["state"] as? String ?? "")\((e["error"] as? String).map { "  ! " + $0 } ?? "")")
+                }
+            }
         case "pr":
             for k in AuditDetail.prNumbers(arg) {
                 print("\(k) -> \(AuditDetail.prLabel(k)) -> \(AuditDetail.prURL(k)?.absoluteString ?? "nil")")

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### "Conflict" badge for PRs that conflict with their base branch
+
+- New: tasks in `review` (and `menunggu-pr` with a PR) whose pull request conflicts with its base branch show a
+  **Conflict** / **Konflik** badge, so you know which PR to rebase first. Checked read-only with
+  `gh api repos/<owner>/<repo>/pulls/<n> --jq '{mergeable,mergeable_state,state,merged}'`: `mergeable: false` or
+  `mergeable_state: "dirty"` is a conflict; `mergeable: null` (GitHub still computing) keeps the previous result and
+  asks again next time; merged, closed and clean PRs show no badge. The owner comes from `repos` / `org` in config.
+- `deskctl audit conflicts [--once] [--json] [--no-notify]`: the saved result, or a check now. State in
+  `pr-conflicts.json` (data folder), shared by every app; a PR that becomes conflicting is notified once and logged to
+  today's notes as `#<id> PR <repo#n> konflik` (`notes.autoLog`). Without `gh` or without `gh auth login`: no badges,
+  a clear message, exit status 1.
+- `deskctl serve` checks in its own thread every `conflicts.interval` seconds (default 300, minimum 60) and right away
+  when the set of watched PRs changes; audit items get `conflict` / `conflictPrs` (PR chips `conflict: true`),
+  `GET /api/conflicts`. Web UI and desktop app: badge in the task row and the detail (with a "rebase first" hint),
+  conflicting PR chip marked, in every theme.
+- Native macOS app: runs the same check itself (skipped when another process checked within the interval), badge
+  under the status chip in the table and next to it in the detail popup (Pastel, Anime, Comic), warning line under
+  the PR buttons, notification when a conflict appears in `pr-conflicts.json`. `DeskWidgets --selftest conflicts
+  [check]` tests the rules (and with `check` asks GitHub for real).
+- Config: `conflicts.enabled` (default `true`), `conflicts.interval`, `conflicts.notify` (default `true`),
+  `conflicts.ghPath` (default: `gh` on PATH, Homebrew or /usr/local).
+
 ### "Agent needs you" popup
 
 - New: coding agents (Claude Code) in other **herdr** panes that wait for you raise a popup. Detected: the folder

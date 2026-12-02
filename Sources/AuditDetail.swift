@@ -111,7 +111,7 @@ final class AuditDetail {
 
     /// Referensi PR dari teks bebas → kunci "<repo>#<n>". Repo dari prefiks (nama atau label di config.json,
     /// mis. "my-app#739", "app#739", "org/my-app#810"), dari URL GitHub, atau repo default config bila tanpa prefiks.
-    static func prNumbers(_ pr: String?) -> [String] {
+    nonisolated static func prNumbers(_ pr: String?) -> [String] {
         guard let pr else { return [] }
         var out: [String] = []
         func add(_ k: String) { if !out.contains(k) { out.append(k) } }
@@ -138,7 +138,7 @@ final class AuditDetail {
     }
 
     /// Pecah kunci "<repo>#<n>" → (repo, nomor); tanpa repo → repo default.
-    static func prParts(_ key: String) -> (repo: String, number: String) {
+    nonisolated static func prParts(_ key: String) -> (repo: String, number: String) {
         guard let i = key.lastIndex(of: "#") else { return (RepoConfig.current.defaultRepo, key) }
         return (String(key[..<i]), String(key[key.index(after: i)...]))
     }
@@ -378,6 +378,7 @@ struct AuditDetailCard: View {
                         .background(Capsule().fill(p.soft))
                 }
                 Spacer(minLength: 4)
+                ConflictChip(item: it)
                 AuditStatusChip(item: it)
                 Button(action: { AuditDetail.shared.close() }) {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(p.inkSoft)
@@ -436,6 +437,7 @@ struct AuditDetailCard: View {
                                 .pointingHand()
                             }
                         }
+                        ConflictNote(item: it)
                     }
                 }
             }
@@ -560,6 +562,7 @@ struct AuditDetailCard: View {
                         .rotationEffect(.degrees(-2))
                 }
                 Spacer(minLength: 4)
+                ConflictChip(item: it)
                 AuditStatusChip(item: it)
                 Button(action: { AuditDetail.shared.close() }) { Text("✕") }
                     .buttonStyle(StickerButtonStyle(fill: .white, size: 13, tilt: 0))
@@ -633,6 +636,7 @@ struct AuditDetailCard: View {
                             }
                         }
                         .padding(.bottom, 3)
+                        ConflictNote(item: it)
                     }
                 }
             }

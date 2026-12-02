@@ -135,6 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         PMDialogWatcher.shared.prompt = prompt
         AgentAttentionWatcher.shared.openHerdr = { [weak self] in self?.openHerdr() }
         AgentAttentionWatcher.shared.start()
+        PRConflictWatcher.shared.start()
         PMMessagePopup.prompt = prompt
         PMMessageStore.shared.start()
 

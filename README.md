@@ -16,7 +16,8 @@ or an answer.
 ![Platforms](https://img.shields.io/badge/platforms-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey)
 
 [Download](#download) · [Installation](#installation) · [Quick start](#quick-start) ·
-[Claude Code](#connecting-to-claude-code) · [Agents waiting](#agents-waiting-for-you) · [Configuration](#configuration) ·
+[Claude Code](#connecting-to-claude-code) · [Agents waiting](#agents-waiting-for-you) · [PR conflicts](#pr-conflicts) ·
+[Configuration](#configuration) ·
 [FAQ](#troubleshooting--faq)
 
 </div>
@@ -53,7 +54,7 @@ lives in a terminal you are not always looking at. DeskWidgets puts it on your d
 
 | Widget | What it does |
 |---|---|
-| **Tasks** (`audit`) | Task list with status *belum → berjalan → menunggu-pr → review → revisi → selesai / dibatalkan* (plus *hold* to pause a task), priorities, estimates, PR chips (`app #12`) that open GitHub. Updated by `deskctl audit …`. |
+| **Tasks** (`audit`) | Task list with status *belum → berjalan → menunggu-pr → review → revisi → selesai / dibatalkan* (plus *hold* to pause a task), priorities, estimates, PR chips (`app #12`) that open GitHub, a **Conflict** badge when a PR [conflicts with its base branch](#pr-conflicts). Updated by `deskctl audit …`. |
 | **Schedule** (`schedule`) | Today's time blocks created by `deskctl` (on macOS also written to Calendar). |
 | **Calendar** (`calendar`) | Month view; days with task activity get a dot (native macOS app). |
 | **Timer** (`timer`) | Countdown, started by `deskctl audit start` / `deskctl timer`. |
@@ -339,6 +340,7 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `repos`, `default`, `org` | none | PR chips; each repo `{owner, name, label}` |
 | `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `[]`, `false`, `auto` | Which sessions may raise popups via hooks |
 | `agents.enabled`, `agents.interval`, `agents.kinds`, `agents.notify` | `true`, `5`, `["trust", "permission"]`, `true` | ["Agent needs you"](#agents-waiting-for-you): on/off, seconds between checks, dialog kinds (`trust`, `permission`, `choice`, `other`), system notification |
+| `conflicts.enabled`, `conflicts.interval`, `conflicts.notify`, `conflicts.ghPath` | `true`, `300`, `true`, auto | [PR conflict badge](#pr-conflicts): on/off, seconds between checks (minimum 60), system notification for a new conflict, path to `gh` |
 | `calendar.name` | `Audit UI` | macOS Calendar used for task blocks |
 | `emulator.adbPath`, `emulator.device`, `emulator.avd` | auto | Emulator widget (native macOS app) |
 | `theme.name` | none (Auto) | `auto`, `light`, `dark`, `pastel`, `anime` or `comic`; shared by all windows and apps |
@@ -408,6 +410,43 @@ installed, even if the PM itself runs in tmux). tmux, Terminal.app/iTerm2 and cl
 `deskwidgets/agents.py` has a small source interface (`scan()`, `open_command()`) for adding more. The state is
 shared by all apps in `agent-attention.json` in the data folder.
 
+## PR conflicts
+
+A task in `review` (or in `menunggu-pr` once it names a PR) whose pull request **conflicts with its base branch**
+gets a **Conflict** badge (*Konflik* in the native app) in the task list and in the task details, so you see at a
+glance which PR has to be rebased first. The badge goes away by itself once the PR is clean again, merged or closed,
+or when the task moves on (done, cancelled, on hold).
+
+DeskWidgets asks GitHub through the [GitHub CLI](https://cli.github.com), read-only:
+
+```bash
+gh api repos/<owner>/<repo>/pulls/<n> --jq '{mergeable,mergeable_state,state,merged}'
+```
+
+`mergeable: false` or `mergeable_state: "dirty"` means a conflict. `mergeable: null` means GitHub is still computing
+it: the previous result is kept and the PR is asked again on the next round. The owner comes from the repo in
+`config.json` (`repos`, then `org` for a bare repo name), the same as the PR chips.
+
+When a PR *becomes* conflicting you get one system notification and a line in today's notes
+(`10:42 #40 PR my-app#821 konflik`, with `notes.autoLog`); nothing repeats while it stays conflicting, and a PR that
+was fixed and conflicts again is reported again.
+
+Where it runs: `deskctl serve` (web UI and desktop app) and the native macOS app check every `conflicts.interval`
+seconds (default 5 minutes), and right away when a task gets a new PR. They share the result in `pr-conflicts.json`
+in the data folder, so when one of them has just checked, the other does not ask GitHub again. By hand:
+
+```bash
+deskctl audit conflicts --once         # check now, save, print one line per PR (add --json for scripts)
+deskctl audit conflicts                # the saved result, without checking
+deskctl config set conflicts.interval 600                 # seconds between checks (minimum 60)
+deskctl config set conflicts.notify false                 # badge only, no system notification
+deskctl config set conflicts.enabled false                # turn it off everywhere (badges disappear)
+```
+
+Without `gh`, or when `gh` is not logged in, no badge is shown and `deskctl audit conflicts --once` says why
+(*install gh … then gh auth login*, or *run gh auth login*) and exits with status 1. Point to another binary with
+`deskctl config set conflicts.ghPath /path/to/gh`.
+
 ## Multiple repositories
 
 PR chips work across repositories and organizations. Give each repo a short label and refer to PRs as
@@ -437,10 +476,11 @@ The skill tells the PM to use a prefix for every repo except the default one.
   | Windows | `%APPDATA%\DeskWidgets` |
   | any | `$DESKWIDGETS_HOME` if set |
 
-  Files: `audit.json`, `notes/`, `schedule.json`, `pm-messages.json`, `prompt-history.json`, `agent-attention.json`, `prompt-images/`
+  Files: `audit.json`, `notes/`, `schedule.json`, `pm-messages.json`, `prompt-history.json`, `agent-attention.json`, `pr-conflicts.json`, `prompt-images/`
   (pasted images are deleted after 7 days), `config.json`, `hook.log`, and the server token.
 - **It only talks to tools you configure**: your terminal backend, macOS Calendar (native app), `adb` if the emulator
-  widget is on, and your browser when you click a PR chip.
+  widget is on, `gh` (read-only `gh api` GET requests for the PRs of tasks in review, see [PR conflicts](#pr-conflicts)),
+  and your browser when you click a PR chip.
 - **Popups never answer for you.** A button sends exactly your click to the PM's terminal. The "Agent needs you"
   popup does not even do that: it only reads other agents' panes and can focus them.
 
