@@ -93,10 +93,12 @@ enum AgentAttention {
 
     static let footers = ["esc to cancel", "enter to confirm", "enter to select", "esc to exit"]
     static let optionRe = try! NSRegularExpression(pattern: #"^(❯\s*)?(\d{1,2})\.\s+(.+)$"#)
+    /// Judul kotak izin ("Bash command", "Edit file", "Network request", …).
+    static let headerRe = #"(?i)^(?:[A-Z][\w()./ -]{0,40} )?(?:command|file|edit|request|fetch|search|tool)$"#
 
     static func isSep(_ t: String) -> Bool {
         guard let c = t.first, t.count >= 8 else { return false }
-        return "▔─━═▁".contains(c) && t.allSatisfy { $0 == c }
+        return "▔─━═▁╌┄┈".contains(c) && t.allSatisfy { $0 == c }
     }
 
     static func stripBox(_ s: String) -> String {
@@ -155,11 +157,13 @@ enum AgentAttention {
         }
         if q != nil || (!opts.isEmpty && lowRegion.contains("tab to amend")) || (!opts.isEmpty && lowRegion.contains("waiting for permission")) {
             let question = q ?? "Do you want to proceed?"
-            let rest = head.filter { $0 != question }
-            let title = rest.first ?? "Permission"
-            let body = rest.count > 1 ? rest[1] : ""
-            return Dialog(kind: "permission", title: clip(title, 60),
-                          snippet: [clip(title + (body.isEmpty ? "" : ": " + body)), clip(question)])
+            // "⚠ … will automatically block this request in 1:33": hitung mundur, bukan detail tetap.
+            let rest = head.filter { $0 != question && !$0.hasPrefix("⚠") }
+            let header = bottom[max(0, start - 15)...].first { $0.range(of: headerRe, options: .regularExpression) != nil }
+            let body = rest.first { $0 != header } ?? ""
+            let title = header ?? "Permission"
+            let line = header.map { body.isEmpty ? $0 : $0 + ": " + body } ?? (body.isEmpty ? title : body)
+            return Dialog(kind: "permission", title: clip(title, 60), snippet: [clip(line), clip(question)])
         }
         if !opts.isEmpty && (hasFooter || opts.count >= 2) {
             let h2 = head.filter { !($0.contains("☐") || $0.contains("☒") || $0.hasPrefix("←")) }

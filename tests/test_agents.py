@@ -84,6 +84,22 @@ EXIT_MENU = """
   Enter to confirm · Esc to cancel
 """
 
+# Newer Claude Code: dashed rule inside the box, the box header scrolled away, a countdown warning.
+PROCEED_DASHED = """
+ │ for r in rows: r['reason'] = reason
+ │ print(len(rows))
+ │ EOF
+╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+ │ Claude Code can't be sure it read this command the way the shell will, so it can't rule out a dangerous removal.
+ ⚠ Claude Code will automatically block this request in 1:33, to avoid holding up an unattended session
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No
+ ↑ 8 more lines
+ Esc to cancel · Tab to amend
+──────────────────────────────────────────────────────────────────
+"""
+
 UNKNOWN = """
 ⏺ Working on it
   Some free text that no parser knows
@@ -95,7 +111,8 @@ class ClassifyTest(unittest.TestCase):
     def test_trust_folder(self):
         d = agents.classify(TRUST)
         self.assertEqual(d["kind"], "trust")
-        self.assertIn("/Users/me/work/new-repo", d["snippet"])
+        self.assertEqual(d["snippet"], ["Quick safety check: Is this a project you created or one you trust?",
+                                        "/Users/me/work/new-repo"])
         self.assertIn("Yes, I trust this folder", d["options"])
 
     def test_old_trust_wording(self):
@@ -109,6 +126,14 @@ class ClassifyTest(unittest.TestCase):
         self.assertEqual(d["title"], "Bash command")
         self.assertEqual(d["snippet"], ["Bash command: git push origin feat/x", "Do you want to proceed?"])
         self.assertEqual(len(d["options"]), 3)
+
+    def test_dashed_permission_with_countdown(self):
+        d = agents.classify(PROCEED_DASHED)
+        self.assertEqual(d["kind"], "permission")
+        self.assertEqual(d["title"], "Permission")
+        self.assertTrue(d["snippet"][0].startswith("Claude Code can't be sure it read this command"), d["snippet"])
+        self.assertEqual(d["snippet"][1], "Do you want to proceed?")
+        self.assertNotIn("1:33", " ".join(d["snippet"]))  # stable while the countdown runs (no re-render / rewrite)
 
     def test_edit_permission_without_footer(self):
         d = agents.classify(EDIT)

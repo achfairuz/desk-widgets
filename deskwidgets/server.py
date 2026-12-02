@@ -13,7 +13,7 @@
   {"title", "body"} for desktop notifications (the Windows shell shows these), `pmdialog` {"open": true, "id",
   "type", "message"} / {"open": false, "id"} when a PM popup appears or closes, `agents` {"open": bool, "count"}
   when the list of agents waiting for the user changes, `ping` keep-alives.
-- The watcher thread also runs the agent detector (deskwidgets/agents.py) every `agents.interval` seconds unless
+- A second thread runs the agent detector (deskwidgets/agents.py) every `agents.interval` seconds unless
   `agents.enabled` is false; it only reads panes.
 """
 
@@ -198,6 +198,15 @@ class Hub(object):
     def start(self):
         self._scan(initial=True)
         self.thread.start()
+        # Agent detection calls herdr (up to a few seconds): its own thread, so file changes stay instant.
+        threading.Thread(target=self._agents_run, name="deskwidgets-agents", daemon=True).start()
+
+    def _agents_run(self):
+        while not self.stopped.wait(0.5):
+            try:
+                self._agents_tick()
+            except Exception as e:  # keep watching whatever happens
+                sys.stderr.write("deskctl serve: agent watcher error: %s\n" % e)
 
     def stop(self):
         self.stopped.set()
@@ -327,7 +336,6 @@ class Hub(object):
         while not self.stopped.wait(self.interval):
             try:
                 self._scan()
-                self._agents_tick()
                 if time.time() - last_cleanup > 3600:
                     last_cleanup = time.time()
                     core.images_cleanup()

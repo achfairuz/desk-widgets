@@ -71,7 +71,9 @@ def settings(c=None):
 ANSI_RE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 OPTION_RE = re.compile(r"^(❯\s*)?(\d{1,2})\.\s+(.+)$")
 FOOTERS = ("esc to cancel", "enter to confirm", "enter to select", "esc to exit")
-SEP_CHARS = "▔─━═▁"
+SEP_CHARS = "▔─━═▁╌┄┈"
+# Header line of a permission box ("Bash command", "Edit file", "Network request", …).
+HEADER_RE = re.compile(r"^(?:[A-Z][\w()./ -]{0,40} )?(?:command|file|edit|request|fetch|search|tool)$", re.I)
 
 
 def _is_sep(t):
@@ -124,6 +126,7 @@ def classify(screen):
             or "is this a project you" in low_bottom:
         path = next((l for l in bottom[-30:] if l.startswith(("/", "~/")) or re.match(r"^[A-Za-z]:\\", l)), "")
         q = next((l for l in bottom[-30:] if "trust" in l.lower() and "?" in l), "Is this a project you trust?")
+        q = q[:q.index("?") + 1]  # the sentence goes on after the question ("(Like your own code, …")
         return {"kind": "trust", "title": "Trust this folder?", "snippet": [_clip(q), _clip(path)] if path else [_clip(q)],
                 "options": opts}
 
@@ -132,10 +135,12 @@ def classify(screen):
               or "allow this connection?" in l.lower()), None)
     if q or (opts and "tab to amend" in low_region) or ("waiting for permission" in low_region and opts):
         q = q or "Do you want to proceed?"
-        rest = [l for l in head if l != q]
-        title = rest[0] if rest else "Permission"
-        body = rest[1] if len(rest) > 1 else ""
-        snippet = [_clip(title + (": " + body if body else ""))] + [_clip(q)]
+        # "⚠ … will automatically block this request in 1:33": a countdown, not a stable detail.
+        rest = [l for l in head if l != q and not l.startswith("⚠")]
+        header = next((l for l in bottom[max(0, start - 15):] if HEADER_RE.match(l)), None)
+        body = next((l for l in rest if l != header), "")
+        title = header or "Permission"
+        snippet = [_clip((header + ": " + body) if header and body else (header or body or title))] + [_clip(q)]
         return {"kind": "permission", "title": _clip(title, 60), "snippet": snippet, "options": opts}
 
     # 3. Any other menu or question.

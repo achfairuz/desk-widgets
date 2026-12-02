@@ -195,6 +195,10 @@ def _config(o, sub, args):
         pm = e["pm"]
         o.print("pm      : cwd %s  role env DESKWIDGETS_ROLE=pm  acceptAllSessions=%s" % (
             pm.get("cwd") or "-", bool(pm.get("acceptAllSessions"))))
+        from . import agents
+        s = agents.settings(c)
+        o.print("agents  : %s  tiap %g dtk  jenis %s  notifikasi %s" % (
+            "aktif" if s["enabled"] else "mati", s["interval"], ",".join(s["kinds"]) or "-", "ya" if s["notify"] else "tidak"))
 
     def getk(obj, key):
         for k in key.split("."):

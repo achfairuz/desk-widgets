@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+### "Agent needs you" popup
+
+- New: coding agents (Claude Code) in other **herdr** panes that wait for you raise a popup. Detected: the folder
+  trust dialog ("Is this a project you trust? … Yes, I trust this folder"), permission prompts ("Do you want to
+  proceed?", edits, connections), and any other menu or question. Read-only: herdr is asked for `pane list`,
+  `agent list`, `workspace list`, `tab list` and `pane read --source visible`; nothing is ever typed into a pane.
+- `deskctl agents [--once] [--json]`, `deskctl agents dismiss|open <id|pane>` and `deskctl watch-agents [--interval N]
+  [--no-notify]`. State in `agent-attention.json` (data folder): one alert per (pane, dialog kind), notified once,
+  hidden with "Dismiss" until the kind changes, removed when the pane is no longer blocked.
+- `deskctl serve` runs the detector (web UI: corner popup on the dashboard, `GET /api/agents`,
+  `POST /api/agents/<id>/open|dismiss`, SSE `agents`); the desktop app opens an always-on-top "agents" popup window;
+  the native macOS app runs the same detector itself (floating panel + notification). "Open pane" runs
+  `herdr agent focus <pane>` (macOS app: also brings the herdr Terminal window forward); when that fails the command
+  is copied. Pastel, Anime and Comic styles.
+- Config: `agents.enabled` (default `true`), `agents.interval` (seconds, default 5, minimum 2), `agents.kinds`
+  (`trust`, `permission`, `choice`, `other`), `agents.notify`, `agents.source` (`auto`; other backends than herdr report
+  "not supported" for now).
+
 ### Task statuses "Menunggu PR" and "Hold"
 
 - New status `menunggu-pr` (code finished, PR not opened yet; `review` still means the PR is open):
