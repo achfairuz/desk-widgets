@@ -36,6 +36,7 @@ enum ScreenshotRenderer {
         var failed = false
         var jobs: [(ThemeKind, String, AnyView)] = []
         if agents { AgentAttentionWatcher.shared.preview(AgentAttention.readState().alerts) }
+        PRConflictWatcher.shared.preview()   // badge "Konflik" dari pr-conflicts.json di folder data (tanpa cek gh)
         for kind in ThemeKind.allCases {
             if agents {
                 jobs.append((kind, "macos-\(kind.rawValue)-agents.png",

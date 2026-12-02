@@ -246,10 +246,11 @@ def is_due(st, interval, now=None):
     return (now - t).total_seconds() >= interval * 0.95
 
 
-def check_once(c=None, runner=None, notify=True, os_level=True, items=None):
+def check_once(c=None, runner=None, notify=True, os_level=None, items=None):
     """One pass over every watched PR: update pr-conflicts.json, notify + log new conflicts.
 
-    Returns {"state", "fresh", "asked"}.
+    Returns {"state", "fresh", "asked"}. os_level None: a system notification unless the macOS app runs (it notifies
+    from the state file itself).
     """
     if c is None:
         c = core.load_config()
@@ -293,6 +294,8 @@ def check_once(c=None, runner=None, notify=True, os_level=True, items=None):
     for e in fresh:
         core.note_autolog("#%s PR %s konflik" % (e["item"], e["pr"]))
     if notify and s["notify"]:
+        if os_level is None:
+            os_level = not core._app_running()
         for e in fresh[:3]:
             t, b = notification(e)
             backends.notify_os(t, b, os_level=os_level)

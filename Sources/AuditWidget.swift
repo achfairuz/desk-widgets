@@ -664,7 +664,11 @@ struct AuditWidget: View {
             Text(AuditStore.duration(it.estimateMin)).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft)
                 .monospacedDigit().frame(width: Col.est, alignment: .trailing)
             PRChips(pr: it.pr).frame(width: Col.pr, alignment: .leading)
-            AuditStatusChip(item: it).frame(width: Col.status, alignment: .leading)
+            VStack(alignment: .leading, spacing: 2) {
+                AuditStatusChip(item: it)
+                ConflictChip(item: it)
+            }
+            .frame(width: Col.status, alignment: .leading)
         }
         .padding(.horizontal, 8).padding(.vertical, 5)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(rowFill(it)))
@@ -850,7 +854,11 @@ extension AuditWidget {
             Text(AuditStore.duration(it.estimateMin)).font(Comic.bold(12)).foregroundStyle(Comic.ink)
                 .frame(width: 30, alignment: .trailing)
             PRChips(pr: it.pr).frame(width: 58, alignment: .leading).clipped()
-            AuditStatusChip(item: it).frame(width: 64)
+            VStack(spacing: 3) {
+                AuditStatusChip(item: it)
+                ConflictChip(item: it)
+            }
+            .frame(width: 64)
         }
         .padding(.horizontal, 6).padding(.vertical, 4)
         .background(comicRowFill(it))

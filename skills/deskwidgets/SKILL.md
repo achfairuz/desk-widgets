@@ -55,6 +55,7 @@ deskctl audit resume <id>                    # back to the status before hold (d
 deskctl audit cancel <id> "<reason>"
 deskctl audit set <id> <field> <value>      # e.g. pr "app#12 web#3", estimateMin 45, note "…"; "" deletes
 deskctl audit resync                        # repair today's calendar blocks from audit.json
+deskctl audit conflicts --once              # which review PRs conflict with their base branch (read-only gh)
 deskctl note "<text>"                       # adds "HH:MM <text>" to today's notes
 deskctl timer <minutes> ["<label>"] | deskctl timer pause | deskctl timer reset [minutes]
 deskctl schedule "<title>" <HH:MM> <minutes>
