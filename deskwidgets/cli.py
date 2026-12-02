@@ -38,6 +38,12 @@ USAGE = """Pakai:
                                           tugas yang dimulai hari ini punya acara "audit-<id>";
                                           yang sudah review/revisi/selesai diakhiri saat pertama
                                           masuk review (history), kalau tidak ada: finishedAt
+  deskctl audit conflicts [--once] [--json] [--no-notify]
+                                          PR tugas review/menunggu-pr yang KONFLIK dengan base branch (badge
+                                          "Konflik"). Tanpa --once: hasil tersimpan; --once: cek sekarang lewat
+                                          `gh api` (hanya baca), simpan ke pr-conflicts.json, notifikasi + catatan
+                                          untuk konflik baru. deskctl serve & app macOS mengecek tiap
+                                          conflicts.interval dtk (default 300)
   deskctl config show                     tampilkan config efektif (backend, widget, template, repo, …)
   deskctl config path                     path config.json
   deskctl config get <kunci>              nilai mentah, mis. terminal.target, widgets.enabled
@@ -199,6 +205,11 @@ def _config(o, sub, args):
         s = agents.settings(c)
         o.print("agents  : %s  tiap %g dtk  jenis %s  notifikasi %s" % (
             "aktif" if s["enabled"] else "mati", s["interval"], ",".join(s["kinds"]) or "-", "ya" if s["notify"] else "tidak"))
+        from . import conflicts
+        s = conflicts.settings(c)
+        o.print("konflik : %s  tiap %g dtk  notifikasi %s  gh %s" % (
+            "aktif" if s["enabled"] else "mati", s["interval"], "ya" if s["notify"] else "tidak",
+            conflicts.gh_path(c) or "(tidak ditemukan)"))
 
     def getk(obj, key):
         for k in key.split("."):
@@ -421,6 +432,8 @@ def _audit(o, args):
         if n != 0:
             usage_exit(o, "pakai: deskctl audit resync")
         o.result(core.audit_resync())
+    elif sub == "conflicts":
+        _conflicts(o, a)
     elif sub == "set":
         if n != 3:
             usage_exit(o, "pakai: deskctl audit set <id> <field> <value>")
@@ -428,6 +441,36 @@ def _audit(o, args):
     else:
         o.print(USAGE.rstrip("\n"))
         raise Exit(2)
+
+
+def _conflicts(o, args):
+    from . import conflicts
+    bad = [x for x in args if x not in ("--once", "--json", "--no-notify")]
+    if bad:
+        usage_exit(o, "pakai: deskctl audit conflicts [--once] [--json] [--no-notify]")
+    once = "--once" in args
+    if once:
+        r = conflicts.check_once(notify="--no-notify" not in args)
+        st = r["state"]
+    else:
+        st = conflicts.read_state()
+    if "--json" in args:
+        o.print(json.dumps(conflicts.public(st), ensure_ascii=False, indent=2))
+        return
+    if st.get("problem"):
+        o.eprint("deskctl: %s" % st["problem"])
+    prs = st.get("prs") or []
+    if not prs:
+        if not st.get("problem"):
+            o.print("tidak ada PR tugas review/menunggu-pr untuk dicek%s" % (
+                "" if once else " (data tersimpan; cek sekarang: deskctl audit conflicts --once)"))
+        if once and st.get("problem"):
+            raise Exit(1)
+        return
+    n = sum(1 for e in prs if e.get("state") == "conflict")
+    for e in sorted(prs, key=lambda e: (e.get("state") != "conflict", str(e.get("item")))):
+        o.print(conflicts.describe(e))
+    o.print("%d PR konflik dari %d PR%s" % (n, len(prs), "" if once else " (tersimpan %s)" % (st.get("checkedAt") or "-")))
 
 
 def _cal(o, args):

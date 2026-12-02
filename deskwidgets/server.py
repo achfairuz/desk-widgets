@@ -15,6 +15,10 @@
   when the list of agents waiting for the user changes, `ping` keep-alives.
 - A second thread runs the agent detector (deskwidgets/agents.py) every `agents.interval` seconds unless
   `agents.enabled` is false; it only reads panes.
+- A third thread checks the PRs of tasks in review / menunggu-pr for merge conflicts (deskwidgets/conflicts.py,
+  `gh api`, read-only) every `conflicts.interval` seconds (default 300) unless `conflicts.enabled` is false, and
+  right away when the set of watched PRs changes. Results land in pr-conflicts.json; audit items get
+  `conflict` / `conflictPrs`.
 """
 
 import argparse
@@ -34,7 +38,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, unquote
 
-from . import VERSION, agents, backends, core
+from . import VERSION, agents, backends, conflicts, core
 
 DEFAULT_PORT = 47823
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "web")
@@ -151,8 +155,15 @@ def config_update(key, value):
 def audit_view(c=None):
     c = c if c is not None else core.load_config()
     a = core.audit_read()
+    bad = conflicts.conflicts_by_item(conflicts.read_state(), c, a["items"])
     for it in a["items"]:
         it["prs"] = [core.pr_chip(c, k) for k in core.pr_keys(str(it.get("pr") or ""), c)]
+        keys = bad.get(str(it.get("id")), [])
+        it["conflict"] = bool(keys)
+        it["conflictPrs"] = keys
+        for chip in it["prs"]:
+            if chip["key"] in keys:
+                chip["conflict"] = True
     return a
 
 
@@ -171,14 +182,17 @@ def history_view():
 
 class Hub(object):
     TOPICS = {
-        "audit": ("audit.json",), "config": ("config.json",), "messages": ("pm-messages.json",),
+        "audit": ("audit.json", "pr-conflicts.json"), "config": ("config.json",), "messages": ("pm-messages.json",),
         "history": ("prompt-history.json",), "dialog": ("pm-hook-event.json",), "timer": ("timer-state.json",),
         "schedule": ("schedule.json",), "agents": ("agent-attention.json",),
     }
 
-    def __init__(self, interval=0.5, agent_runner=None):
+    def __init__(self, interval=0.5, agent_runner=None, conflict_runner=None):
         self.interval = interval
         self.agent_runner = agent_runner
+        self.conflict_runner = conflict_runner
+        self.conflicts_next = 0.0
+        self.conflicts_watch = None
         self.agents_next = 0.0
         self.agents_open = None
         self.clients = []
@@ -200,6 +214,15 @@ class Hub(object):
         self.thread.start()
         # Agent detection calls herdr (up to a few seconds): its own thread, so file changes stay instant.
         threading.Thread(target=self._agents_run, name="deskwidgets-agents", daemon=True).start()
+        # PR conflict check calls gh (network): its own thread too.
+        threading.Thread(target=self._conflicts_run, name="deskwidgets-conflicts", daemon=True).start()
+
+    def _conflicts_run(self):
+        while not self.stopped.wait(1.0):
+            try:
+                self._conflicts_tick()
+            except Exception as e:  # keep watching whatever happens
+                sys.stderr.write("deskctl serve: conflict check error: %s\n" % e)
 
     def _agents_run(self):
         while not self.stopped.wait(0.5):
@@ -315,6 +338,31 @@ class Hub(object):
         s = agents.settings(c)
         self.agents_next = now + s["interval"]
         agents.scan_once(c, runner=self.agent_runner, os_level=self._os_level())
+
+    def _conflicts_tick(self):
+        """Check PR conflicts when due (shared with the macOS app via checkedAt) or when the watched PRs change."""
+        try:
+            c = core.load_config()
+        except core.DeskError:
+            return
+        s = conflicts.settings(c)
+        if not s["enabled"]:
+            if conflicts.read_state().get("prs"):
+                conflicts.check_once(c, runner=self.conflict_runner)   # clears the badges
+            return
+        items = core.audit_read()["items"]
+        watch = tuple(sorted((t["item"], t["pr"]) for t in conflicts.targets(c, items)))
+        now = time.time()
+        changed = watch != self.conflicts_watch
+        if not changed and now < self.conflicts_next:
+            return
+        self.conflicts_watch = watch
+        self.conflicts_next = now + min(s["interval"], 60)
+        st = conflicts.read_state()
+        saved = tuple(sorted((str(e["item"]), e["pr"]) for e in st["prs"]))
+        if saved == watch and not conflicts.is_due(st, s["interval"]):
+            return   # another process (macOS app, deskctl) checked these PRs recently
+        conflicts.check_once(c, runner=self.conflict_runner, os_level=self._os_level(), items=items)
 
     def _agents_changed(self):
         st = agents.read_state()
@@ -636,6 +684,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"dialog": core.hook_dialog(be.can_send_keys, be.can_read)})
         if route == ("POST", "/dialog/answer"):
             return self._answer(self._json_body())
+        if route == ("GET", "/conflicts"):
+            return self._json(conflicts.public(conflicts.read_state()))
         if route == ("GET", "/agents"):
             return self._json(agents.public(agents.read_state()))
         m = re.fullmatch(r"/agents/([A-Za-z0-9]{1,40})/(dismiss|open)", p)
@@ -661,6 +711,7 @@ class Handler(BaseHTTPRequestHandler):
             "messages": core.messages_read(), "history": history_view(),
             "dialog": core.hook_dialog(be.can_send_keys, be.can_read),
             "agents": agents.public(agents.read_state()),
+            "conflicts": conflicts.public(conflicts.read_state()),
         }
 
     def _audit_action(self, iid, action, b):
@@ -795,10 +846,11 @@ def write_token(token, token_file=None):
     return p
 
 
-def make_server(host="127.0.0.1", port=DEFAULT_PORT, token=None, interval=0.5, agent_runner=None):
+def make_server(host="127.0.0.1", port=DEFAULT_PORT, token=None, interval=0.5, agent_runner=None,
+                conflict_runner=None):
     """Build (server, hub) without serving; used by `main` and the tests."""
     core.ensure_dir()
-    hub = Hub(interval, agent_runner)
+    hub = Hub(interval, agent_runner, conflict_runner)
     srv = Server((host, port), token or secrets.token_urlsafe(32), hub)
     return srv, hub
 
