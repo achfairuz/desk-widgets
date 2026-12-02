@@ -32,6 +32,18 @@ export function statusBadge(status) {
   return h(`span.badge.status-${s.replace(/[^a-z-]/g, "")}`, tv("status", s));
 }
 
+/** "Conflict" badge for a task whose PR conflicts with its base branch (deskctl audit conflicts). */
+export function conflictBadge(it) {
+  if (!it || !it.conflict) return null;
+  return h("span.badge.conflict", { title: t("audit.conflictHint", { prs: conflictLabels(it) }) }, t("audit.conflict"));
+}
+
+/** Labels ("app #12") of the conflicting PRs of a task. */
+export function conflictLabels(it) {
+  const chips = Array.isArray(it.prs) ? it.prs.filter((p) => p && p.conflict).map((p) => p.label || p.key) : [];
+  return (chips.length ? chips : it.conflictPrs || []).join(", ");
+}
+
 export function prioBadge(prio) {
   if (!prio) return null;
   return h(`span.prio.prio-${String(prio).toLowerCase().replace(/[^a-z]/g, "")}`, tv("prio", prio));
@@ -44,7 +56,11 @@ export function prChips(prs) {
     prs.map((p) => {
       const url = p && safeUrl(p.url);
       const label = (p && (p.label || p.key)) || "";
-      return url ? h("a.chip.chip-pr", { href: url, target: "_blank", rel: "noopener noreferrer" }, label, h("span.sr-only", " ↗")) : h("span.chip.chip-pr", label);
+      const cls = p && p.conflict ? "chip.chip-pr.conflict" : "chip.chip-pr";
+      const extra = p && p.conflict ? { title: t("audit.conflictPr") } : {};
+      return url
+        ? h("a." + cls, { href: url, target: "_blank", rel: "noopener noreferrer", ...extra }, label, h("span.sr-only", " ↗"))
+        : h("span." + cls, extra, label);
     })
   );
 }

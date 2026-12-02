@@ -96,6 +96,9 @@ const en = {
   "audit.history": "History",
   "audit.noHistory": "No history yet",
   "audit.pr": "PR",
+  "audit.conflict": "Conflict",
+  "audit.conflictHint": "PR {prs} conflicts with its base branch: rebase it first",
+  "audit.conflictPr": "Conflicts with the base branch: rebase first",
   "audit.open": "Open task #{id}: {task}",
   "audit.gone": "This task no longer exists",
 
@@ -347,6 +350,9 @@ const id = {
   "audit.history": "Riwayat",
   "audit.noHistory": "Belum ada riwayat",
   "audit.pr": "PR",
+  "audit.conflict": "Konflik",
+  "audit.conflictHint": "PR {prs} konflik dengan base branch: rebase dulu",
+  "audit.conflictPr": "Konflik dengan base branch: rebase dulu",
   "audit.open": "Buka tugas #{id}: {task}",
   "audit.gone": "Tugas ini sudah tidak ada",
 

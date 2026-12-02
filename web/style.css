@@ -23,6 +23,8 @@
   --peach: #ffdccf;
   --indigo: #ddd6ff;
   --hold: #f1dfc6;
+  --conflict: #ffd8c7;
+  --conflict-ink: #a8321a;
   --gray: #ece7f1;
   --danger: #c22f4f;
   --ok: #217a3e;
@@ -59,6 +61,8 @@
     --peach: rgba(255, 156, 138, 0.26);
     --indigo: rgba(140, 124, 255, 0.34);
     --hold: rgba(216, 180, 138, 0.26);
+    --conflict: rgba(255, 122, 77, 0.32);
+    --conflict-ink: #ffb49a;
     --gray: rgba(255, 255, 255, 0.1);
     --danger: #ff8d9f;
     --ok: #8fe0a8;
@@ -90,6 +94,8 @@
   --peach: rgba(255, 156, 138, 0.26);
   --indigo: rgba(140, 124, 255, 0.34);
   --hold: rgba(216, 180, 138, 0.26);
+  --conflict: rgba(255, 122, 77, 0.32);
+  --conflict-ink: #ffb49a;
   --gray: rgba(255, 255, 255, 0.1);
   --danger: #ff8d9f;
   --ok: #8fe0a8;
@@ -127,6 +133,8 @@
   --peach: #ffdccf;
   --indigo: #d9d1ff;
   --hold: #f0dcc2;
+  --conflict: #ffd3c2;
+  --conflict-ink: #a8321a;
   --gray: #f1eaf6;
   --sparkle: #ff8fb8;
   --shadow: 0 4px 18px rgba(91, 74, 107, 0.14);
@@ -162,6 +170,8 @@
   --peach: rgba(255, 156, 138, 0.3);
   --indigo: rgba(140, 124, 255, 0.42);
   --hold: rgba(216, 180, 138, 0.3);
+  --conflict: rgba(255, 122, 77, 0.38);
+  --conflict-ink: #ffc2ad;
   --gray: rgba(255, 255, 255, 0.1);
   --danger: #ff8d9f;
   --ok: #8fe0a8;
@@ -205,6 +215,8 @@
   --peach: #ff9c8a;
   --indigo: #6a4de8;
   --hold: #e9d3b4;
+  --conflict: #ff7a3d;
+  --conflict-ink: #111;
   --gray: #e6e6e6;
   --danger: #c41e21;
   --ok: #1b7a32;
@@ -330,6 +342,11 @@ a.chip-pr:hover { text-decoration: underline; }
 }
 .status-selesai { background: var(--mint); }
 .status-dibatalkan { background: var(--gray); text-decoration: line-through; opacity: 0.8; }
+/* PR conflicts with its base branch (deskctl audit conflicts): warning triangle + "Conflict" */
+.badge.conflict { background: var(--conflict); color: var(--conflict-ink); box-shadow: inset 0 0 0 1px currentColor; }
+.badge.conflict::before { content: "\26A0\FE0E"; margin-right: 4px; font-size: 0.9em; }
+.chip-pr.conflict { background: var(--conflict); color: var(--conflict-ink); box-shadow: inset 0 0 0 1px currentColor; }
+.conflict-hint { color: var(--conflict-ink); font-size: 0.82rem; font-weight: 600; margin-top: 4px; }
 .send-terkirim { background: var(--mint); }
 .send-gagal { background: var(--peach); color: var(--danger); }
 .send-dry-run { background: var(--yellow); }
@@ -730,6 +747,9 @@ select.theme-sel { width: auto; min-height: 34px; padding: 4px 8px; border-radiu
 :root[data-theme="comic"] .status-dibatalkan { opacity: 1; color: #555; }
 :root[data-theme="comic"] .status-menunggu-pr { background: #6a4de8; color: #fff; }
 :root[data-theme="comic"] .status-hold { background: #e9d3b4; color: var(--c-ink); }
+:root[data-theme="comic"] .badge.conflict { background: var(--conflict); color: var(--c-ink); box-shadow: none; transform: rotate(-2deg); text-transform: uppercase; }
+:root[data-theme="comic"] .chip-pr.conflict { background: var(--conflict); color: var(--c-ink); box-shadow: none; }
+:root[data-theme="comic"] .conflict-hint { color: var(--c-ink); background: var(--conflict); display: inline-block; padding: 0 6px; border: 2px solid var(--c-ink); }
 :root[data-theme="comic"] .prio { border: 2px solid currentColor; }
 
 :root[data-theme="comic"] .segmented { background: #fff; border: 2.5px solid var(--c-ink); }

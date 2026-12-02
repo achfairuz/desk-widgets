@@ -4,7 +4,7 @@
 //   npm install --no-save --prefix /tmp/pw playwright      # once; any folder outside the repo is fine
 //   NODE_PATH=/tmp/pw/node_modules node tests/web/theme-check.cjs [--shots docs/screenshots]
 //   (CHROMIUM_PATH=<chrome or headless_shell binary> uses an already installed browser instead of
-//   `npx playwright install chromium`.)
+//   `npx playwright install chromium`; CONFLICT_SHOTS=<folder> saves the task detail with the PR conflict badge.)
 //
 // Starts `deskctl serve` on a free port with a throwaway DESKWIDGETS_HOME filled with neutral sample data
 // (examples/audit-example.json + a few made-up events and notes), DESKWIDGETS_DRY_RUN=1, then for every theme:
@@ -48,6 +48,9 @@ function seed(home) {
     ev("demo-3", "Write release notes", "audit", 14, 0, 60),
     ev("demo-4", "Focus time", "revisi", 16, 0, 90),
   ] }, null, 2));
+  // Task #2 (review, app#12) has a PR that conflicts with its base branch: "Conflict" badge.
+  fs.writeFileSync(path.join(home, "pr-conflicts.json"), JSON.stringify({ version: 1, problem: null, checkedAt: at(9, 0),
+    prs: [{ item: "2", pr: "my-app#12", state: "conflict", mergeableState: "dirty", since: at(9, 0) }] }, null, 2));
   fs.mkdirSync(path.join(home, "notes"));
   fs.writeFileSync(path.join(home, "notes", day + ".txt"),
     "09:10 Checked the sign-up flow on a small screen\n10:05 Loading state needs a shorter label\n");
@@ -118,6 +121,30 @@ async function openPage(browser, url, theme, viewport, problems) {
       const sig = info.body + info.cardBg + info.border;
       if (seen.has(sig)) fail(`[${theme}] looks identical to another theme`);
       seen.add(sig);
+      // PR conflict badge on task #2 only, coloured, inside its row; PR chip marked too.
+      const cf = await page.evaluate(() => {
+        const badges = [...document.querySelectorAll(".task .badge.conflict")];
+        const b = badges[0];
+        if (!b) return { n: 0 };
+        const row = b.closest(".task").getBoundingClientRect();
+        const r = b.getBoundingClientRect();
+        const cs = getComputedStyle(b);
+        return { n: badges.length, text: b.textContent, row: b.closest(".task").querySelector(".task-id").textContent,
+                 bg: cs.backgroundColor, inside: r.left >= row.left && r.right <= row.right + 0.5 && r.top >= row.top && r.bottom <= row.bottom + 0.5,
+                 chip: !!b.closest(".task").querySelector(".chip-pr.conflict") };
+      });
+      if (cf.n !== 1 || cf.row !== "#2" || cf.text !== "Conflict") fail(`[${theme}] conflict badge: ${JSON.stringify(cf)}`);
+      else if (!cf.inside) fail(`[${theme}] conflict badge leaves its row`);
+      else if (!cf.chip) fail(`[${theme}] conflicting PR chip not marked`);
+      else if (/rgba\(0, 0, 0, 0\)/.test(cf.bg)) fail(`[${theme}] conflict badge has no background`);
+      await page.click(".task:has(.badge.conflict) .task-open");
+      await page.waitForSelector("dialog .conflict-hint");
+      if (process.env.CONFLICT_SHOTS) {
+        fs.mkdirSync(process.env.CONFLICT_SHOTS, { recursive: true });
+        await page.screenshot({ path: path.join(process.env.CONFLICT_SHOTS, `conflict-${theme}.png`) });
+      }
+      await page.keyboard.press("Escape");
+      await page.waitForTimeout(200);
       if (theme === "comic" && (parseFloat(info.border) < 3 || !/6px 6px 0px/.test(info.shadow))) fail(`[comic] card is not outlined: ${info.border} ${info.shadow}`);
       if (SHOTS) {
         fs.mkdirSync(SHOTS, { recursive: true });

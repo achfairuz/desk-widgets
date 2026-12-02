@@ -2,7 +2,7 @@
 import { h, replace, safeUrl } from "./dom.js";
 import { t, tv, fmtDateTime } from "./i18n.js";
 import { api } from "./api.js";
-import { card, empty, statusBadge, prioBadge, prChips, field, button, modal, promptForm } from "./ui.js";
+import { card, empty, statusBadge, conflictBadge, conflictLabels, prioBadge, prChips, field, button, modal, promptForm } from "./ui.js";
 
 const KNOWN = ["belum", "berjalan", "menunggu-pr", "review", "revisi", "hold", "selesai", "dibatalkan"];
 const statusOf = (it) => (KNOWN.includes(it.status) ? it.status : "belum");
@@ -92,7 +92,7 @@ export function createAudit(ctx) {
         "task-open",
         { "aria-label": t("audit.open", { id, task: it.task || "" }) }
       ),
-      h("span.task-side", prioBadge(it.priority), statusBadge(statusOf(it)), revisions(it), prChips(it.prs))
+      h("span.task-side", prioBadge(it.priority), statusBadge(statusOf(it)), conflictBadge(it), revisions(it), prChips(it.prs))
     );
   }
 
@@ -203,7 +203,7 @@ export function createAudit(ctx) {
       if (v === null || v === undefined || v === "") return;
       dl.append(h("dt", k), h("dd", v));
     };
-    fact(t("audit.status"), statusBadge(statusOf(it)));
+    fact(t("audit.status"), it.conflict ? [statusBadge(statusOf(it)), " ", conflictBadge(it)] : statusBadge(statusOf(it)));
     if (statusOf(it) === "hold") {
       fact(t("audit.holdReason"), it.holdReason || t("audit.noReason"));
       fact(t("audit.holdSince"), [it.heldAt ? fmtDateTime(it.heldAt) : "", it.holdFrom ? t("audit.holdFrom", { status: tv("status", it.holdFrom) }) : ""].filter(Boolean).join(" · "));
@@ -211,7 +211,7 @@ export function createAudit(ctx) {
     fact(t("audit.area"), it.area);
     fact(t("audit.priority"), prioBadge(it.priority));
     fact(t("audit.estimate"), minutes(it.estimateMin));
-    fact(t("audit.pr"), prChips(it.prs));
+    fact(t("audit.pr"), it.conflict ? [prChips(it.prs), h("p.conflict-hint", t("audit.conflictHint", { prs: conflictLabels(it) }))] : prChips(it.prs));
     fact(t("audit.created"), it.createdAt ? fmtDateTime(it.createdAt) : "");
     fact(t("audit.started"), it.startedAt ? fmtDateTime(it.startedAt) : "");
     fact(t("audit.finished"), it.finishedAt ? fmtDateTime(it.finishedAt) : "");
