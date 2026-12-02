@@ -17,7 +17,7 @@
   `herdr agent focus <pane>` (macOS app: also brings the herdr Terminal window forward); when that fails the command
   is copied. Pastel, Anime and Comic styles.
 - Config: `agents.enabled` (default `true`), `agents.interval` (seconds, default 5, minimum 2), `agents.kinds`
-  (`trust`, `permission`, `choice`, `other`), `agents.notify`, `agents.source` (`auto`; other backends than herdr report
+  (`trust`, `permission`, `choice`, `other`; default `trust` and `permission` only), `agents.notify`, `agents.source` (`auto`; other backends than herdr report
   "not supported" for now).
 
 ### Task statuses "Menunggu PR" and "Hold"

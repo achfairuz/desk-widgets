@@ -34,6 +34,9 @@ import uuid
 from . import backends, core
 
 KINDS = ("trust", "permission", "choice", "other")
+# Watched unless agents.kinds says otherwise: folder trust and permission prompts. Other menus (e.g. "Background work
+# is running" when a session exits) are opt-in.
+DEFAULT_KINDS = ("trust", "permission")
 DEFAULT_INTERVAL = 5
 MIN_INTERVAL = 2
 KIND_TITLES = {"trust": "Trust this folder?", "permission": "Permission needed", "choice": "Question / choice",
@@ -59,7 +62,7 @@ def settings(c=None):
     if isinstance(kinds, list):
         kinds = [k for k in kinds if k in KINDS]
     else:
-        kinds = list(KINDS)
+        kinds = list(DEFAULT_KINDS)
     src = str(a.get("source") or "auto").lower()
     return {"enabled": a.get("enabled", True) is not False, "interval": max(MIN_INTERVAL, iv), "kinds": kinds,
             "notify": a.get("notify", True) is not False, "source": src}

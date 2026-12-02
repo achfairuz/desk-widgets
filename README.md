@@ -338,7 +338,7 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `prompt.templates` | a few defaults | Quick-action chips `{label, text}` |
 | `repos`, `default`, `org` | none | PR chips; each repo `{owner, name, label}` |
 | `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `[]`, `false`, `auto` | Which sessions may raise popups via hooks |
-| `agents.enabled`, `agents.interval`, `agents.kinds`, `agents.notify` | `true`, `5`, all four, `true` | ["Agent needs you"](#agents-waiting-for-you): on/off, seconds between checks, dialog kinds (`trust`, `permission`, `choice`, `other`), system notification |
+| `agents.enabled`, `agents.interval`, `agents.kinds`, `agents.notify` | `true`, `5`, `["trust", "permission"]`, `true` | ["Agent needs you"](#agents-waiting-for-you): on/off, seconds between checks, dialog kinds (`trust`, `permission`, `choice`, `other`), system notification |
 | `calendar.name` | `Audit UI` | macOS Calendar used for task blocks |
 | `emulator.adbPath`, `emulator.device`, `emulator.avd` | auto | Emulator widget (native macOS app) |
 | `theme.name` | none (Auto) | `auto`, `light`, `dark`, `pastel`, `anime` or `comic`; shared by all windows and apps |
@@ -377,8 +377,10 @@ dialog and one or two lines from the screen.
 - The popup disappears by itself as soon as the agent is no longer blocked, wherever you answered.
 - One popup and one notification per (pane, dialog kind): no repeats while the same dialog waits.
 
-Dialog kinds: `trust` (folder trust), `permission` (tool/command permission), `choice` (any other menu or question),
-`other` (blocked, but the screen shows no known dialog).
+Dialog kinds: `trust` (folder trust), `permission` (tool/command permission), `choice` (any other menu or question,
+for example *"Background work is running"* when a session exits), `other` (blocked, but the screen shows no known
+dialog). By default only `trust` and `permission` raise a popup; turn the others on with
+`deskctl config set agents.kinds '["trust","permission","choice","other"]'`.
 
 It is **read-only**: DeskWidgets only lists panes and reads their visible screen (`herdr pane list`, `agent list`,
 `workspace list`, `tab list`, `pane read --source visible`). It never types or sends keys to an agent's pane.
@@ -397,7 +399,7 @@ deskctl watch-agents                   # keep checking (every agents.interval se
 ```bash
 deskctl config set agents.enabled false                   # turn it off everywhere
 deskctl config set agents.interval 10                     # seconds between checks (minimum 2)
-deskctl config set agents.kinds '["trust","permission"]'  # only these dialog kinds
+deskctl config set agents.kinds '["trust","permission","choice"]'  # also other menus/questions (default: trust, permission)
 deskctl config set agents.notify false                    # popup only, no system notification
 ```
 

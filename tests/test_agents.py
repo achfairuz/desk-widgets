@@ -272,7 +272,7 @@ class StateTest(DataDirTest):
 
     def test_settings_defaults(self):
         s = agents.settings({})
-        self.assertEqual((s["enabled"], s["interval"], s["kinds"], s["notify"]), (True, 5, list(agents.KINDS), True))
+        self.assertEqual((s["enabled"], s["interval"], s["kinds"], s["notify"]), (True, 5, ["trust", "permission"], True))
         s = agents.settings({"agents": {"interval": 0.1, "kinds": ["trust", "bogus"], "notify": False}})
         self.assertEqual((s["interval"], s["kinds"], s["notify"]), (agents.MIN_INTERVAL, ["trust"], False))
 
@@ -290,9 +290,17 @@ class StateTest(DataDirTest):
         self.assertIn("trust", got[0][0])
         self.assertIn("prog-1", got[0][1])
 
+    def test_choice_and_other_are_opt_in(self):
+        self.h.panes = [pane("w2:p1"), pane("w2:p2"), pane("w2:p3")]
+        self.h.screens = {"w2:p1": EXIT_MENU, "w2:p2": UNKNOWN, "w2:p3": PROCEED}
+        self.assertEqual([a["kind"] for a in self.scan()["state"]["alerts"]], ["permission"])
+        self.write_json("config.json", {"version": 2, "terminal": {"backend": "herdr", "target": "w1:p1"},
+                                        "agents": {"kinds": list(agents.KINDS)}})
+        self.assertEqual(sorted(a["kind"] for a in self.scan()["state"]["alerts"]), ["choice", "other", "permission"])
+
     def test_open_is_focus_only(self):
         self.h.panes = [pane("w2:p1")]
-        self.h.screens = {"w2:p1": CHOICE}
+        self.h.screens = {"w2:p1": PROCEED}
         a = self.scan()["state"]["alerts"][0]
         _, err, line = agents.open_pane(a["id"])  # dry run: logged, not executed
         self.assertIsNone(err)

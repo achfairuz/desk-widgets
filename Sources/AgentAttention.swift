@@ -68,12 +68,14 @@ struct AgentAlert: Equatable, Identifiable {
 
 enum AgentAttention {
     static let kinds = ["trust", "permission", "choice", "other"]
+    /// Default agents.kinds: trust folder + izin; menu lain (mis. "Background work is running") harus dinyalakan.
+    static let defaultKinds = ["trust", "permission"]
     static func key(_ pane: String, _ kind: String) -> String { "\(pane)|\(kind)" }
 
     struct Settings: Equatable {
         var enabled = true
         var interval: TimeInterval = 5
-        var kinds = AgentAttention.kinds
+        var kinds = AgentAttention.defaultKinds
         var notify = true
     }
 
