@@ -5,6 +5,7 @@ import AppKit
 //
 // Render widget Audit, Timer, Catatan dan Prompt untuk setiap tema ke <folder>/macos-<tema>.png lalu keluar.
 // `--detail <id>` (boleh berulang): popup detail tugas itu juga, ke <folder>/macos-<tema>-detail-<id>.png.
+// `--agents`: panel "Agent butuh kamu" dari agent-attention.json di folder data, ke <folder>/macos-<tema>-agents.png.
 // Jendela offscreen yang tidak pernah ditampilkan (tidak di-orderFront, policy .prohibited); ImageRenderer tidak
 // dipakai karena tidak menggambar NSViewRepresentable / List. Pakai bersama DESKWIDGETS_HOME=<folder data contoh>: semua data dibaca dari
 // sana. Tidak menulis config.json, tidak mengubah tema/UserDefaults, tidak memakai wallpaper (latar = gradien).
@@ -20,12 +21,12 @@ enum ScreenshotRenderer {
         AppConfig.shared.readOnly = true
         let dir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
         let details = args.indices.filter { args[$0] == "--detail" && $0 + 1 < args.count }.map { args[$0 + 1] }
-        let code = MainActor.assumeIsolated { render(to: dir, details: details) }
+        let code = MainActor.assumeIsolated { render(to: dir, details: details, agents: args.contains("--agents")) }
         exit(code)
     }
 
     @MainActor
-    static func render(to dir: URL, details: [String] = []) -> Int32 {
+    static func render(to dir: URL, details: [String] = [], agents: Bool = false) -> Int32 {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let audit = AuditStore()
         let timer = TimerStore()
@@ -34,7 +35,13 @@ enum ScreenshotRenderer {
         NSApplication.shared.setActivationPolicy(.prohibited)
         var failed = false
         var jobs: [(ThemeKind, String, AnyView)] = []
+        if agents { AgentAttentionWatcher.shared.preview(AgentAttention.readState().alerts) }
         for kind in ThemeKind.allCases {
+            if agents {
+                jobs.append((kind, "macos-\(kind.rawValue)-agents.png",
+                             AnyView(AgentAttentionCard().padding(20).background(ScreenshotPage.backdrop(kind))
+                                .environment(\.palette, kind.palette))))
+            }
             jobs.append((kind, "macos-\(kind.rawValue).png",
                          AnyView(ScreenshotPage(kind: kind, audit: audit, timer: timer, notes: notes, prompt: prompt)
                             .environment(\.palette, kind.palette))))

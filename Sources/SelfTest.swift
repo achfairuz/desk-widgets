@@ -10,6 +10,8 @@ import Foundation
 // - read     : baca layar lewat backend saat ini
 // - hook     : popup dari pm-hook-event.json
 // - status   : status agent lewat backend saat ini
+// - agents [file]: jenis dialog dari layar di file; tanpa file: pindai pane herdr yang blocked (hanya baca, state
+//              tidak ditulis)
 enum SelfTest {
     static func runIfRequested() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -88,6 +90,20 @@ enum SelfTest {
                 try? b.focusScript.write(toFile: arg + "/\(app)-focus.applescript", atomically: true, encoding: .utf8)
             }
             print("ditulis ke \(arg)")
+        case "agents":
+            if !arg.isEmpty {
+                guard let screen = try? String(contentsOfFile: arg, encoding: .utf8) else { print("tidak bisa membaca \(arg)"); return 1 }
+                let d = AgentAttention.classify(screen)
+                print("kind=\(d.kind) title=\(d.title.debugDescription) snippet=\(d.snippet)")
+                return 0
+            }
+            let s = AgentAttention.settings()
+            print("settings: enabled=\(s.enabled) interval=\(s.interval) kinds=\(s.kinds) notify=\(s.notify)")
+            guard let found = AgentAttention.scan(c) else { print("GAGAL: herdr tidak bisa ditanya (\(c.herdrPath))"); return 1 }
+            if found.isEmpty { print("tidak ada agent yang menunggu") }
+            for f in found {
+                print("\(f.pane) \(f.agent) [\(f.workspace)/\(f.tab)] kind=\(f.dialog.kind) snippet=\(f.dialog.snippet)")
+            }
         case "messages":
             PMMessageStore.shared.reload(notify: false)
             for m in PMMessageStore.shared.messages {

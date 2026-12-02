@@ -133,6 +133,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         AuditDetail.shared.configure(audit: audit, prompt: prompt)
         PMDialogWatcher.shared.openHerdr = { [weak self] in self?.openHerdr() }
         PMDialogWatcher.shared.prompt = prompt
+        AgentAttentionWatcher.shared.openHerdr = { [weak self] in self?.openHerdr() }
+        AgentAttentionWatcher.shared.start()
         PMMessagePopup.prompt = prompt
         PMMessageStore.shared.start()
 
@@ -456,8 +458,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let id = info["promptReply"] as? String
         let focus = info["focusReply"] as? Bool ?? false
         let pmMsg = info["pmMessage"] as? String
+        let agentAlert = info["agentAlert"] as? String
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
+                if agentAlert != nil { AgentAttentionWatcher.shared.showFromNotification() }
                 if let pmMsg { PMMessagePopup.showFromNotification(pmMsg) }
                 if let id { PromptReplyPopup.showFromNotification(id, focusReply: focus) }
             }
