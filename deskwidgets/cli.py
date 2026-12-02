@@ -84,6 +84,14 @@ USAGE = """Pakai:
   deskctl timer pause | reset [menit]      reset (opsional: atur ulang ke N menit tanpa mulai)
   deskctl schedule "<judul>" <HH:MM> <menit>   tambah acara hari ini di kalender "Audit UI"
   deskctl schedule-delete <key>           hapus acara yang dibuat deskctl (key dicetak saat dibuat)
+  deskctl agents [--once] [--json]       agent (Claude Code di pane herdr lain) yang menunggu kamu: dialog trust
+                                          folder, izin perintah, pilihan. Tanpa --once: daftar tersimpan; --once:
+                                          pindai sekali sekarang (hanya baca, tidak pernah mengetik ke pane)
+  deskctl agents dismiss <id|pane>        abaikan popup itu (muncul lagi kalau jenis dialognya berubah)
+  deskctl agents open <id|pane>           buka pane-nya (herdr agent focus <pane>)
+  deskctl watch-agents [--interval N] [--no-notify]
+                                          pindai terus tiap N dtk (default agents.interval, 5) + notifikasi
+                                          sistem untuk tiap dialog baru; Ctrl+C untuk berhenti
   deskctl serve [--host 127.0.0.1] [--port 47823] [--open] [--token-file PATH]
                                           UI web (dashboard semua widget) di browser / app desktop
   deskctl version                         versi deskctl
@@ -508,6 +516,99 @@ def _hook(o, cmd, args):
     raise Exit(0)
 
 
+def _agents(o, args):
+    from . import agents
+    sub = args[0] if args and not args[0].startswith("--") else ""
+    rest = args[1:] if sub else list(args)
+    if sub in ("dismiss", "open"):
+        if len(rest) != 1:
+            usage_exit(o, "pakai: deskctl agents %s <id|pane>" % sub)
+        if sub == "dismiss":
+            a = agents.dismiss(rest[0])
+            o.print("diabaikan: %s %s (%s)" % (a["kind"], a.get("agent") or a["pane"], a["pane"]))
+            return
+        a, err, line = agents.open_pane(rest[0])
+        if err:
+            raise core.DeskError("%s; buka manual: %s" % (err, line or "herdr agent focus " + a["pane"]))
+        o.print("dibuka: %s (%s)" % (a.get("agent") or a["pane"], line))
+        return
+    if sub:
+        usage_exit(o, "pakai: deskctl agents [--once] [--json] | dismiss <id|pane> | open <id|pane>")
+    bad = [x for x in rest if x not in ("--once", "--json", "--no-notify")]
+    if bad:
+        usage_exit(o, "pakai: deskctl agents [--once] [--json] [--no-notify]")
+    if "--once" in rest:
+        st = agents.scan_once(notify="--no-notify" not in rest)["state"]
+    else:
+        st = agents.read_state()
+    if "--json" in rest:
+        o.print(json.dumps(agents.public(st), ensure_ascii=False, indent=2))
+        return
+    if st.get("problem"):
+        o.eprint("deskctl: %s" % st["problem"])
+    alerts = st.get("alerts") or []
+    if not alerts:
+        o.print("tidak ada agent yang menunggu%s" % ("" if "--once" in rest else " (data tersimpan; pindai: deskctl agents --once)"))
+        return
+    for a in alerts:
+        o.print("%s  %s" % (a["id"], agents.describe(a)))
+        for line in a.get("snippet") or []:
+            if line:
+                o.print("              %s" % line)
+
+
+def _watch_agents(o, args):
+    from . import agents
+    interval = None
+    notify = True
+    i = 0
+    while i < len(args):
+        if args[i] == "--interval" and i + 1 < len(args):
+            try:
+                interval = max(agents.MIN_INTERVAL, float(args[i + 1]))
+            except ValueError:
+                usage_exit(o, "deskctl: --interval harus angka (detik)")
+            i += 2
+        elif args[i] == "--no-notify":
+            notify = False
+            i += 1
+        else:
+            usage_exit(o, "pakai: deskctl watch-agents [--interval N] [--no-notify]")
+    o.flush()
+    o.out, o.err = io.StringIO(), io.StringIO()
+
+    def say(line):
+        try:
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+        except (BrokenPipeError, OSError):
+            raise Exit(0)
+    known = {}
+    last_problem = None
+    say("deskctl watch-agents: memantau agent yang menunggu (Ctrl+C untuk berhenti)")
+    try:
+        while True:
+            c = core.load_config()
+            s = agents.settings(c)
+            r = agents.scan_once(c, notify=notify)
+            st = r["state"]
+            if st.get("problem") != last_problem:
+                last_problem = st.get("problem")
+                if last_problem:
+                    say("! %s" % last_problem)
+            now = {a["key"]: a for a in st.get("alerts") or []}
+            for k, a in now.items():
+                if k not in known:
+                    say("%s + %s  %s" % (time.strftime("%H:%M:%S"), a["id"], agents.describe(a)))
+            for k, a in known.items():
+                if k not in now:
+                    say("%s - %s  %s selesai" % (time.strftime("%H:%M:%S"), a["id"], a.get("agent") or a["pane"]))
+            known = now
+            time.sleep(interval or s["interval"])
+    except KeyboardInterrupt:
+        raise Exit(0)
+
+
 def run(argv, o):
     cmd = argv[0] if argv else ""
     args = argv[1:]
@@ -547,6 +648,10 @@ def run(argv, o):
         res = core.Result()
         core.cal_cmd({"op": "delete", "key": args[0]}, res)
         o.result(res)
+    elif cmd == "agents":
+        _agents(o, args)
+    elif cmd == "watch-agents":
+        _watch_agents(o, args)
     elif cmd == "serve":
         o.flush()
         o.out, o.err = io.StringIO(), io.StringIO()
