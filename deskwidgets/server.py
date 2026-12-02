@@ -44,7 +44,7 @@ TAURI_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://tauri.l
 # Widgets of the web UI → config.json widgets.enabled ids.
 WEB_WIDGETS = [
     ("audit", "audit"), ("schedule", "schedule"), ("timer", "timer"), ("notes", "notes"), ("prompt", "prompt"),
-    ("messages", "prompt"), ("pmdialog", "pmDialog"), ("herdr", "herdr"), ("emulator", "emulator"),
+    ("messages", "prompt"), ("pmdialog", "pmDialog"), ("agents", "agents"), ("herdr", "herdr"), ("emulator", "emulator"),
 ]
 UNSUPPORTED = ("emulator", "herdr")  # need the macOS app (adb mirror / herdr window)
 
@@ -55,6 +55,8 @@ def web_widgets(c):
     out = []
     for wid, cid in WEB_WIDGETS:
         enabled = cid in on or (wid == "schedule" and "calendar" in on)
+        if wid == "agents":  # not a widgets.enabled id: switched by agents.enabled
+            enabled = agents.settings(c)["enabled"]
         supported = wid not in UNSUPPORTED
         if wid == "herdr" and e["backend"] != "herdr":
             enabled = False

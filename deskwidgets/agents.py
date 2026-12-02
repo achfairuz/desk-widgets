@@ -183,6 +183,10 @@ class HerdrSource(object):
         self.be = backends.HerdrBackend("-", conf or {})
         self.runner = runner or backends.run
 
+    @property
+    def dry(self):
+        return self.runner is backends.run and backends.dry_run()
+
     def problem(self):
         if self.runner is not backends.run:
             return None
@@ -364,6 +368,11 @@ def scan_once(c=None, runner=None, notify=True, os_level=True):
         return {"state": st, "fresh": []}
     src = source(c, runner)
     problem = src.problem()
+    if getattr(src, "dry", False):
+        # DESKWIDGETS_DRY_RUN: herdr is not called and the saved alerts stay as they are (UI tests seed them).
+        st = read_state()
+        st["problem"] = problem
+        return {"state": st, "fresh": []}
     found, err = [], problem
     if not problem:
         try:

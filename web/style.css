@@ -404,6 +404,7 @@ select.lang { width: auto; min-height: 34px; padding: 4px 8px; border-radius: 99
 .card-notes .card-icon { background: var(--mint); }
 .card-prompt .card-icon, .card-messages .card-icon { background: var(--lavender-soft); }
 .card-pmdialog .card-icon { background: var(--peach); }
+.card-agents .card-icon { background: var(--yellow); }
 .card-tools { display: flex; align-items: center; gap: 6px; }
 .card-meta { font-size: 0.78rem; color: var(--ink-soft); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; }
 .card-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
@@ -543,6 +544,33 @@ html.single body { min-height: 100vh; }
 .modal-pm .pm-kind { display: none; }
 .pm-hide { justify-content: center; margin-top: 4px; }
 
+/* -- agents waiting for the user (w-agents.js) ------------------------------------------------------- */
+
+.card-agents.has-request { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
+.agent-list { display: flex; flex-direction: column; gap: 8px; }
+.agent-row { padding: 10px 12px; border-radius: 14px; background: var(--soft); display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.agent-row.is-dismissed { opacity: 0.6; }
+.agent-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.agent-name { font-size: 0.95rem; overflow-wrap: anywhere; }
+.agent-badge.kind-trust { background: var(--sky); }
+.agent-badge.kind-permission { background: var(--peach); }
+.agent-badge.kind-choice { background: var(--lavender-soft); }
+.agent-badge.kind-other { background: var(--gray); }
+.agent-where { overflow-wrap: anywhere; }
+.agent-snippet { font-family: var(--mono); font-size: 0.8rem; background: var(--card-solid); border-radius: 10px; padding: 6px 9px; overflow-wrap: anywhere; }
+.agent-actions { justify-content: flex-end; flex-wrap: wrap; }
+.agent-cmd { font-family: var(--mono); font-size: 0.8rem; }
+.agent-pop {
+  position: fixed; top: 72px; right: 16px; z-index: 900; width: min(380px, calc(100vw - 32px)); max-height: calc(100vh - 96px); overflow: auto;
+  display: flex; flex-direction: column; gap: 8px; padding: 12px; border-radius: var(--radius);
+  background: var(--card-solid); color: var(--ink); border: 2px solid var(--accent); box-shadow: 0 18px 48px rgba(0, 0, 0, 0.25);
+  animation: toast-in 0.18s ease-out;
+}
+.agent-pop-head { display: flex; align-items: center; gap: 8px; font-size: 1rem; }
+.agent-pop-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px var(--accent-soft); animation: agent-pulse 1.4s ease-in-out infinite; }
+@keyframes agent-pulse { 50% { box-shadow: 0 0 0 7px transparent; } }
+@media (prefers-reduced-motion: reduce) { .agent-pop, .agent-pop-dot { animation: none; } }
+
 /* -- modal ------------------------------------------------------------------------------------------- */
 
 dialog.modal {
@@ -616,6 +644,7 @@ select.theme-sel { width: auto; min-height: 34px; padding: 4px 8px; border-radiu
 
 /* Anime: deeper blur behind cards, like the native app's behind-window blur */
 :root[data-theme="anime"] .card { backdrop-filter: blur(18px) saturate(1.2); }
+:root[data-theme="anime"] .agent-pop { background: color-mix(in srgb, var(--card-solid) 92%, transparent); backdrop-filter: blur(18px) saturate(1.2); }
 :root[data-theme="anime"] .btn.primary { color: #2a0f22; }
 :root[data-theme="anime"] .topbar { background: color-mix(in srgb, #17122e 70%, transparent); }
 
@@ -665,6 +694,13 @@ select.theme-sel { width: auto; min-height: 34px; padding: 4px 8px; border-radiu
 :root[data-theme="comic"] .card-pmdialog .card-title-text { background: var(--c-red); color: #fff; }
 :root[data-theme="comic"] .card-icon { border: 2px solid var(--c-ink); border-radius: 50%; }
 :root[data-theme="comic"] .card-pmdialog.has-request { box-shadow: 0 0 0 3px var(--c-red), var(--shadow); }
+:root[data-theme="comic"] .card-agents .card-title-text { background: var(--c-yellow); }
+:root[data-theme="comic"] .card-agents.has-request { box-shadow: 0 0 0 3px var(--c-red), var(--shadow); }
+:root[data-theme="comic"] .agent-row { background: #fff; border: 2px solid var(--c-ink); border-radius: 4px; box-shadow: 3px 3px 0 var(--c-ink); }
+:root[data-theme="comic"] .agent-snippet { background: var(--c-paper); border: 1.5px dashed var(--c-ink); border-radius: 2px; }
+:root[data-theme="comic"] .agent-pop { background: var(--c-paper); border: 3.5px solid var(--c-ink); border-radius: 4px; box-shadow: 6px 6px 0 var(--c-ink); }
+:root[data-theme="comic"] .agent-pop-head strong { background: var(--c-red); color: #fff; padding: 0 8px; border: 2px solid var(--c-ink); transform: rotate(-1.5deg); }
+:root[data-theme="comic"] .agent-pop-dot { background: var(--c-red); box-shadow: 0 0 0 2px var(--c-ink); }
 
 :root[data-theme="comic"] input:not([type="checkbox"]):not([type="radio"]),
 :root[data-theme="comic"] select,
