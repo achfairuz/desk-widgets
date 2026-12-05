@@ -282,7 +282,10 @@ DEFAULT_PREFIX = "[Widget Audit #{item}]"
 # widgets.byProfile.<name> and never get the PM/AI widgets (prompt, pmDialog, herdr, emulator).
 PROFILES = ("developer", "marketing", "design")
 COMMON_WIDGETS = ["audit", "calendar", "schedule", "timer", "notes"]
-EXTRA_WIDGETS = ["links", "kpi", "palette", "moodboard"]
+EXTRA_WIDGETS = ["links", "kpi", "palette", "moodboard"]  # kept for compatibility; see profile_available
+# One "profile tool" widget per profile (native macOS app, ProfileTools.swift). On by default in its own profile only,
+# switched off through widgets.disabled like the island; never written to widgets.enabled / widgets.byProfile.
+PROFILE_TOOLS = {"developer": "devtools", "marketing": "channels", "design": "designtools"}
 PROFILE_DEFAULTS = {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
                     "design": ["audit", "timer", "notes", "palette", "moodboard"]}
 BACKENDS = ("herdr", "tmux", "terminal", "clipboard")
@@ -358,6 +361,12 @@ def norm_widget(w):
         return "moodboard"
     if l in ("island", "dynamic-island", "dynamicisland", "dynamic_island"):
         return "island"
+    if l in ("devtools", "dev-tools", "alat-dev"):
+        return "devtools"
+    if l in ("designtools", "design-tools", "alat-desain", "alatdesain"):
+        return "designtools"
+    if l in ("channels", "kanal", "kanal-marketing", "marketing-channels"):
+        return "channels"
     return w
 
 
@@ -397,18 +406,31 @@ def profile_name(c):
 
 def profile_available(name):
     """Widgets that can be switched on in this profile (menu order)."""
-    return list(WIDGETS) if name == "developer" else COMMON_WIDGETS + EXTRA_WIDGETS
+    if name == "developer":
+        return list(WIDGETS) + ["devtools"]
+    if name == "marketing":
+        return COMMON_WIDGETS + ["links", "kpi", "palette", "channels"]
+    return COMMON_WIDGETS + ["palette", "moodboard", "links", "designtools"]
 
 
 def profile_widgets(c):
-    """Active widgets of the current profile (same rules as Sources/Config.swift)."""
+    """Listed widgets of the current profile (widgets.enabled / byProfile; same rules as Sources/Config.swift).
+    Profile tool widgets are never part of this list, even when written into it by hand (see active_widgets)."""
     name = profile_name(c)
+    tools = list(PROFILE_TOOLS.values())
     if name == "developer":
-        return eff(c)["widgets"]
+        return [x for x in eff(c)["widgets"] if x not in tools]
     w = c.get("widgets") if isinstance(c.get("widgets"), dict) else {}
     by = w.get("byProfile") if isinstance(w.get("byProfile"), dict) else {}
     ws = [norm_widget(x) for x in by[name] if isinstance(x, str)] if isinstance(by.get(name), list) else PROFILE_DEFAULTS[name]
-    return [x for x in profile_available(name) if x in ws]
+    return [x for x in profile_available(name) if x in ws and x not in tools]
+
+
+def active_widgets(c):
+    """profile_widgets plus the profile's tool widget when it is on (widgets.disabled), in profile_available order
+    (the tool comes last); developer keeps the order of widgets.enabled."""
+    tool = PROFILE_TOOLS[profile_name(c)]
+    return profile_widgets(c) + ([tool] if default_on_enabled(c, tool) else [])
 
 
 def repos(c):
@@ -1499,6 +1521,174 @@ def palette_remove(key, color=None):
 
 # ---------------------------------------------------------------------------------------------------------
 # PM messages (pm-messages.json, last 50)
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Profile tool widgets (native macOS app, ProfileTools.swift): design-tools.json (Figma links of Alat Desain) and
+# content-plan.json (content calendar of Kanal Marketing)
+
+CONTENT_STATUSES = ["ide", "draft", "terjadwal", "tayang"]
+_CONTENT_STATUS_ALIASES = {"idea": "ide", "ide": "ide", "draft": "draft", "terjadwal": "terjadwal",
+                           "scheduled": "terjadwal", "jadwal": "terjadwal", "tayang": "tayang",
+                           "published": "tayang", "live": "tayang", "posted": "tayang"}
+
+
+def figma_read():
+    return _list_load("design-tools.json", "figma")[1]
+
+
+def norm_figma_url(url):
+    """https:// added when there is no scheme; only figma.com (and its subdomains) is accepted."""
+    from urllib.parse import urlsplit
+    u = str(url or "").strip()
+    if not u:
+        raise DeskError("pakai: deskctl tools figma add <url> [\"<judul>\"]", 2)
+    if not re.match(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", u):
+        u = "https://" + u
+    try:
+        parts = urlsplit(u)
+        host = (parts.hostname or "").lower()
+    except ValueError:
+        host, parts = "", None
+    if not parts or parts.scheme.lower() not in ("http", "https") or not (host == "figma.com" or host.endswith(".figma.com")):
+        raise DeskError("bukan tautan Figma: %s (harus alamat figma.com, mis. https://www.figma.com/design/...)" % url)
+    return u
+
+
+def figma_title(url):
+    """Title from the last part of the URL path ("Landing-Page" -> "Landing Page"), else the URL itself."""
+    from urllib.parse import unquote, urlsplit
+    seg = [s for s in urlsplit(url).path.split("/") if s]
+    t = unquote(seg[-1]).replace("-", " ").strip() if seg else ""
+    return t or url
+
+
+def figma_add(url, title=""):
+    res = Result()
+    u = norm_figma_url(url)
+    with locked():
+        d, items = _list_load("design-tools.json", "figma")
+        it = {"id": _next_id(items), "title": str(title or "").strip() or figma_title(u), "url": u}
+        items.append(it)
+        write_atomic(path("design-tools.json"), d)
+    res.say("figma #%s ditambahkan: %s -> %s" % (it["id"], it["title"], it["url"]))
+    res.data["figma"] = it
+    return res
+
+
+def figma_remove(key):
+    res = Result()
+    with locked():
+        d, items = _list_load("design-tools.json", "figma")
+        it = _pick(items, key, "title", "tautan Figma")
+        items.remove(it)
+        write_atomic(path("design-tools.json"), d)
+    res.say("figma #%s dihapus: %s" % (it.get("id"), it.get("title") or it.get("url")))
+    res.data["figma"] = it
+    return res
+
+
+def norm_content_status(s):
+    st = _CONTENT_STATUS_ALIASES.get(str(s or "").strip().lower())
+    if not st:
+        raise DeskError("status tidak dikenal: %s (pilih: %s)" % (s, " ".join(CONTENT_STATUSES)))
+    return st
+
+
+def parse_plan_date(s, today=None):
+    """YYYY-MM-DD, hari-ini/today, besok/tomorrow, or +N (days from today) -> "YYYY-MM-DD"."""
+    t = today or datetime.date.today()
+    v = str(s or "").strip().lower()
+    if v in ("hari-ini", "today"):
+        return t.isoformat()
+    if v in ("besok", "tomorrow"):
+        return (t + datetime.timedelta(days=1)).isoformat()
+    m = re.fullmatch(r"\+(\d{1,4})", v)
+    if m:
+        return (t + datetime.timedelta(days=int(m.group(1)))).isoformat()
+    if DATE_RE.match(v):
+        try:
+            return datetime.date.fromisoformat(v).isoformat()
+        except ValueError:
+            pass
+    raise DeskError("tanggal tidak valid: %r (pakai YYYY-MM-DD, hari-ini, besok, atau +N)" % str(s))
+
+
+def content_read():
+    """Content plan entries sorted by date (then id)."""
+    items = _list_load("content-plan.json", "items")[1]
+    return sorted(items, key=lambda i: (str(i.get("date") or "9999"), int(i["id"]) if str(i.get("id")).isdigit() else 0))
+
+
+def content_line(it):
+    return "%-4s %-10s %-9s %-12s %s" % (it.get("id"), it.get("date") or "-", it.get("status") or "ide",
+                                        it.get("channel") or "-", it.get("title") or "")
+
+
+def content_add(date, title, channel="", status="ide"):
+    res = Result()
+    title = str(title or "").strip()
+    if not title:
+        raise DeskError("pakai: deskctl content add <tanggal> \"<judul>\" [kanal] [status]", 2)
+    day = parse_plan_date(date)
+    st = norm_content_status(status or "ide")
+    with locked():
+        d, items = _list_load("content-plan.json", "items")
+        it = {"id": _next_id(items), "date": day, "title": title, "channel": str(channel or "").strip(), "status": st}
+        items.append(it)
+        write_atomic(path("content-plan.json"), d)
+    res.say("konten #%s ditambahkan: %s" % (it["id"], content_line(it).split(None, 1)[1]))
+    res.data["item"] = it
+    return res
+
+
+def _content_change(key, field, value, verb):
+    res = Result()
+    with locked():
+        d, items = _list_load("content-plan.json", "items")
+        it = _pick(items, key, "title", "konten")
+        it[field] = value
+        write_atomic(path("content-plan.json"), d)
+    res.say("konten #%s %s: %s" % (it.get("id"), verb, content_line(it).split(None, 1)[1]))
+    res.data["item"] = it
+    return res
+
+
+def content_status(key, status):
+    return _content_change(key, "status", norm_content_status(status), "status")
+
+
+def content_move(key, date):
+    return _content_change(key, "date", parse_plan_date(date), "dipindah")
+
+
+def content_remove(key):
+    res = Result()
+    with locked():
+        d, items = _list_load("content-plan.json", "items")
+        it = _pick(items, key, "title", "konten")
+        items.remove(it)
+        write_atomic(path("content-plan.json"), d)
+    res.say("konten #%s dihapus: %s" % (it.get("id"), it.get("title")))
+    res.data["item"] = it
+    return res
+
+
+def content_upcoming(days=7, today=None):
+    """Entries dated today .. today+days-1."""
+    t = today or datetime.date.today()
+    lo, hi = t.isoformat(), (t + datetime.timedelta(days=days - 1)).isoformat()
+    return [i for i in content_read() if lo <= str(i.get("date") or "") <= hi]
+
+
+def tools_summary(c=None):
+    c = c if c is not None else load_config()
+    prof = profile_name(c)
+    tool = PROFILE_TOOLS[prof]
+    figma = figma_read()
+    week = content_upcoming(7)
+    return {"profile": prof, "tool": tool, "toolOn": default_on_enabled(c, tool), "figma": figma,
+            "contentNext7Days": len(week), "content": week}
 
 
 def messages_path():

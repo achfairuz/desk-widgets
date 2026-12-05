@@ -13,7 +13,8 @@ import Foundation
 //               "byProfile": {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
 //                             "design": ["audit", "timer", "notes", "palette", "moodboard"]}},
 //     (enabled = profil developer; byProfile.<nama> = profil lain, default per profil di ProfileKind.defaultWidgets)
-//     "disabled": ["island"]   (widget yang default NYALA di semua profil — WidgetID.defaultOn — dimatikan di sini)
+//     "disabled": ["island"]   (widget yang default NYALA di semua profil — WidgetID.defaultOn — dimatikan di sini;
+//                               juga widget alat profil: devtools / designtools / channels, WidgetID.profileTools)
 //   "profile": {"name": "developer|marketing|design"},   (default developer; lihat Profile.swift)
 //   "moodboard": {"dir": "/folder/gambar"},
 //   "prompt": {"prefix": "[Widget Audit #{item}]", "templates": [{"label": "…", "text": "…"}]},
@@ -49,11 +50,15 @@ enum WidgetID {
     static let defaultOn = ["island"]
     /// Widget umum yang dipakai semua profil.
     static let common = ["audit", "calendar", "schedule", "timer", "notes"]
+    /// Widget alat per profil (ProfileTools.swift): default NYALA di profilnya saja, dimatikan lewat
+    /// `widgets.disabled` seperti Dynamic Island; tidak pernah ditulis ke `widgets.enabled` / `byProfile`.
+    static let profileTools = ["devtools", "designtools", "channels"]
     static let titles: [String: String] = [
         "audit": "Audit", "calendar": "Kalender", "schedule": "Jadwal", "timer": "Timer", "notes": "Catatan",
         "prompt": "Prompt PM", "pmDialog": "Popup izin PM", "herdr": "herdr", "emulator": "Emulator Android",
         "links": "Tautan Cepat", "kpi": "Target/KPI", "palette": "Palet Warna", "moodboard": "Moodboard",
         "island": "Dynamic Island",
+        "devtools": "Alat Dev", "designtools": "Alat Desain", "channels": "Kanal Marketing",
     ]
     /// Judul di menu: di luar profil developer widget tugas bernama netral "Tugas".
     static func title(_ id: String, _ profile: ProfileKind) -> String {
@@ -72,6 +77,9 @@ enum WidgetID {
         case "palet", "palette": return "palette"
         case "moodboard": return "moodboard"
         case "island", "dynamic-island", "dynamicisland", "dynamic_island": return "island"
+        case "devtools", "dev-tools", "alat-dev": return "devtools"
+        case "designtools", "design-tools", "alat-desain", "alatdesain": return "designtools"
+        case "channels", "kanal", "kanal-marketing", "marketing-channels": return "channels"
         default: return s
         }
     }
@@ -114,6 +122,7 @@ struct ConfigValue: Equatable, Sendable {
         let c = WidgetID.normalize(id)
         if WidgetID.defaultOn.contains(c) { return !disabledWidgets.contains(c) }
         guard profile.available.contains(c) else { return false }   // mis. Prompt/herdr/emulator di luar profil developer
+        if WidgetID.profileTools.contains(c) { return !disabledWidgets.contains(c) }   // alat profil: default nyala
         if c == "herdr" && backend != .herdr { return false }
         return enabledWidgets.contains(c)
     }
@@ -314,12 +323,13 @@ final class AppConfig: @unchecked Sendable {
     /// Aktifkan/matikan widget di profil aktif; config lama tanpa `widgets.enabled` diberi daftar lengkap dulu.
     /// Developer menulis `widgets.enabled`, profil lain `widgets.byProfile.<nama>`.
     func setWidget(_ id: String, enabled on: Bool) {
-        if WidgetID.defaultOn.contains(WidgetID.normalize(id)) { return setDefaultOn(WidgetID.normalize(id), enabled: on) }
+        let nid = WidgetID.normalize(id)
+        if WidgetID.defaultOn.contains(nid) || WidgetID.profileTools.contains(nid) { return setDefaultOn(nid, enabled: on) }
         let v = value
         update { obj in
-            var list = v.enabledWidgets.filter { $0 != id }
+            var list = v.enabledWidgets.filter { $0 != id && !WidgetID.profileTools.contains($0) }
             if on { list.append(id) }
-            let order = v.profile.available
+            let order = v.profile.available.filter { !WidgetID.profileTools.contains($0) }
             list = order.filter(list.contains) + (v.profile.isDeveloper ? list.filter { !order.contains($0) } : [])
             var w = obj["widgets"] as? [String: Any] ?? [:]
             if v.profile.isDeveloper {

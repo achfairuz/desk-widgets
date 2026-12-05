@@ -159,10 +159,11 @@ struct NotesWidget: View {
     @Environment(\.palette) private var p
     @ObservedObject var store: NotesStore
     @ObservedObject var sel = DaySelection.shared
+    @Environment(\.profile) var profile
 
-    /// Judul: "Catatan" untuk hari ini, "Catatan · 30 Nov" untuk tanggal lain.
+    /// Judul: "Catatan" (per profil, ProfileKind.notesTitle) untuk hari ini, "Catatan · 30 Nov" untuk tanggal lain.
     var title: String {
-        sel.isToday ? "Catatan" : "Catatan · \(DaySelection.shortFmt.string(from: store.day))"
+        sel.isToday ? profile.notesTitle : "\(profile.notesTitle) · \(DaySelection.shortFmt.string(from: store.day))"
     }
     var hint: String {
         store.readOnly ? "Catatan tanggal lampau (hanya baca)" : (store.day > sel.today ? "Rencana untuk tanggal ini…" : "Ketik catatan di sini, tersimpan otomatis")

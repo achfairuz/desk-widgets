@@ -328,8 +328,21 @@ struct AuditWidget: View {
     @State var newTask = ""
     @State var newPrio = "Sedang"
     @State var confirmDelete: String?
+    /// Kategori tugas baru (mode manual; ProfileKind.taskCategories).
+    @State var newCategory = ""
+    /// Lebar isi kartu (diukur), untuk memilih kolom / tata letak yang muat.
+    @State var contentWidth: CGFloat = 0
 
     var manual: Bool { !profile.isDeveloper }
+
+    /// Kolom tabel developer yang muat di lebar ini: lebar ≥ 470 semua kolom; di bawahnya Area dan Est
+    /// disembunyikan; di bawah 400 PR pindah ke bawah judul tugas.
+    var showAreaEst: Bool { contentWidth == 0 || contentWidth >= 470 }
+    var showPRColumn: Bool { contentWidth == 0 || contentWidth >= 400 }
+    /// Statistik prioritas ditumpuk bila tiap kolom akan lebih sempit dari ~130 pt.
+    var stackPrio: Bool { contentWidth > 0 && contentWidth < CGFloat(prioStats.count) * 130 }
+    /// Kotak input tugas baru dua baris bila sempit.
+    var narrowInput: Bool { contentWidth > 0 && contentWidth < 400 }
 
     var body: some View {
         if p.isComic { comicBody } else { classicBody }
@@ -464,7 +477,7 @@ struct AuditWidget: View {
     // MARK: Klasik (Pastel / Anime)
 
     var classicBody: some View {
-        WidgetCard(emoji: p.isAnime ? "🏮" : "📋", title: displayTitle, accent: p.accent) {
+        WidgetCard(emoji: profile.taskEmoji(anime: p.isAnime), title: displayTitle, accent: p.accent) {
             VStack(alignment: .leading, spacing: 8) {
                 if manual {
                     manualClassic
@@ -490,6 +503,8 @@ struct AuditWidget: View {
                     .scrollIndicators(.never)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .measureWidth($contentWidth)
         }
     }
 
@@ -507,16 +522,22 @@ struct AuditWidget: View {
     var progressClassic: some View {
         let total = max(dayItems.count, 1)
         let frac = Double(dayDone) / Double(total)
+        let done = Text(doneLabel)
+            .font(Theme.font(12, .bold)).foregroundStyle(p.ink).lineLimit(1).fixedSize()
+            .help(store.updatedAt.map { "audit.json diperbarui \(AuditStore.timeFmt.string(from: $0))" } ?? "")
         return VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 6) {
-                DayNavBar(day: day)
-                if let e = store.error {
-                    Text("⚠︎ \(e)").font(Theme.font(10, .semibold)).foregroundStyle(p.accent).lineLimit(1)
+            // Lebar: navigasi tanggal | ringkasan di satu baris; sempit: ringkasan turun ke baris berikutnya.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    DayNavBar(day: day).fixedSize()
+                    errorText
+                    Spacer(minLength: 4)
+                    done
                 }
-                Spacer(minLength: 4)
-                Text(doneLabel)
-                    .font(Theme.font(12, .bold)).foregroundStyle(p.ink)
-                    .help(store.updatedAt.map { "audit.json diperbarui \(AuditStore.timeFmt.string(from: $0))" } ?? "")
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) { DayNavBar(day: day).fixedSize(); Spacer(minLength: 0) }
+                    HStack(spacing: 6) { done; errorText; Spacer(minLength: 0) }
+                }
             }
             GeometryReader { g in
                 ZStack(alignment: .leading) {
@@ -527,12 +548,14 @@ struct AuditWidget: View {
             }
             .frame(height: 7)
             if !prioStats.isEmpty {
-                HStack(spacing: 10) {
+                let layout = stackPrio ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 10))
+                layout {
                     ForEach(prioStats, id: \.0) { lv, done, all in
                         HStack(spacing: 4) {
                             Circle().fill(AuditPrio.color(lv, comic: false)).frame(width: 6, height: 6)
                             Text("\(lv) \(done)/\(all)").font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft)
-                                .monospacedDigit().fixedSize()
+                                .monospacedDigit().lineLimit(1).fixedSize()
+                                .frame(minWidth: stackPrio ? 82 : 0, alignment: .leading)
                             GeometryReader { g in
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(p.soft)
@@ -550,8 +573,16 @@ struct AuditWidget: View {
         }
     }
 
+    @ViewBuilder var errorText: some View {
+        if let e = store.error {
+            Text("⚠︎ \(e)").font(Theme.font(10, .semibold)).foregroundStyle(p.accent).lineLimit(1).truncationMode(.tail)
+                .layoutPriority(-1)
+        }
+    }
+
+    /// Chip filter: satu baris per chip (tidak pernah dipecah), melipat utuh ke baris berikut bila tidak muat.
     var filterClassic: some View {
-        HStack(spacing: 5) {
+        FlowLayout(spacing: 5, lineSpacing: 5) {
             ForEach(filterCases, id: \.self) { f in
                 let sel = filter == f
                 Button(action: { filterRaw = f.rawValue }) {
@@ -562,6 +593,8 @@ struct AuditWidget: View {
                             .background(Capsule().fill(sel ? Color.white.opacity(0.3) : p.rowFill))
                     }
                     .font(Theme.font(10.5, .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
                     .foregroundStyle(sel ? Color.white : p.ink)
                     .padding(.horizontal, 8).padding(.vertical, 3)
                     .background(Capsule().fill(sel ? p.accent : p.soft))
@@ -571,8 +604,8 @@ struct AuditWidget: View {
                 .pointingHand()
                 .help(f.help)
             }
-            Spacer(minLength: 0)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func runningClassic(_ it: AuditItem) -> some View {
@@ -632,11 +665,11 @@ struct AuditWidget: View {
     private var headerClassic: some View {
         HStack(spacing: 6) {
             Text("#").frame(width: Col.num, alignment: .leading)
-            Text("Area").frame(width: Col.area, alignment: .leading)
+            if showAreaEst { Text("Area").frame(width: Col.area, alignment: .leading) }
             Text("Tugas").frame(maxWidth: .infinity, alignment: .leading)
             Text("Prio").frame(width: Col.prio, alignment: .leading)
-            Text("Est").frame(width: Col.est, alignment: .trailing)
-            Text("PR").frame(width: Col.pr, alignment: .leading)
+            if showAreaEst { Text("Est").frame(width: Col.est, alignment: .trailing) }
+            if showPRColumn { Text("PR").frame(width: Col.pr, alignment: .leading) }
             Text("Status").frame(width: Col.status, alignment: .leading)
         }
         .font(Theme.font(10, .bold))
@@ -657,12 +690,21 @@ struct AuditWidget: View {
         let selected = store.selectedId == it.id
         return HStack(alignment: .top, spacing: 6) {
             Text(it.id).font(Theme.font(11, .bold)).foregroundStyle(p.ink).frame(width: Col.num, alignment: .leading)
-            Text(it.area).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft)
-                .lineLimit(it.area.contains(" ") ? 2 : 1).minimumScaleFactor(0.6)
-                .frame(width: Col.area, alignment: .leading)
+            if showAreaEst {
+                Text(it.area).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft)
+                    .lineLimit(it.area.contains(" ") ? 2 : 1).minimumScaleFactor(0.6)
+                    .frame(width: Col.area, alignment: .leading)
+            }
             VStack(alignment: .leading, spacing: 1) {
                 Text(it.task).font(Theme.font(11, .medium)).foregroundStyle(p.ink).lineLimit(3)
                     .strikethrough(it.isCancelled, color: p.inkSoft)
+                if !showAreaEst {
+                    let meta = [it.area.isEmpty ? nil : it.area, it.estimateMin.map { "est \(AuditStore.duration($0))" }].compactMap { $0 }
+                    if !meta.isEmpty {
+                        Text(meta.joined(separator: " · ")).font(Theme.font(9.5, .semibold)).foregroundStyle(p.inkSoft).lineLimit(1)
+                    }
+                }
+                if !showPRColumn, it.pr != nil { PRChips(pr: it.pr, inline: true) }
                 if let tag = dayTag(it) {
                     Text(tag).font(Theme.font(9, .bold)).foregroundStyle(p.accent)
                         .padding(.horizontal, 5).padding(.vertical, 1)
@@ -675,12 +717,14 @@ struct AuditWidget: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: 3) {
                 Circle().fill(prioColor(it.priority)).frame(width: 7, height: 7)
-                Text(it.priority).font(Theme.font(10, .semibold)).foregroundStyle(p.ink).lineLimit(1)
+                Text(it.priority).font(Theme.font(10, .semibold)).foregroundStyle(p.ink).lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(width: Col.prio, alignment: .leading)
-            Text(AuditStore.duration(it.estimateMin)).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft)
-                .monospacedDigit().frame(width: Col.est, alignment: .trailing)
-            PRChips(pr: it.pr).frame(width: Col.pr, alignment: .leading)
+            if showAreaEst {
+                Text(AuditStore.duration(it.estimateMin)).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft)
+                    .monospacedDigit().frame(width: Col.est, alignment: .trailing)
+            }
+            if showPRColumn { PRChips(pr: it.pr).frame(width: Col.pr, alignment: .leading) }
             VStack(alignment: .leading, spacing: 2) {
                 AuditStatusChip(item: it)
                 ConflictChip(item: it)
@@ -720,6 +764,7 @@ extension AuditWidget {
                     comicFilter
                     comicTable
                 }
+                .measureWidth($contentWidth)
             }
         }
     }
@@ -736,10 +781,12 @@ extension AuditWidget {
                 }
             }
             if !prioStats.isEmpty {
-                HStack(spacing: 8) {
+                let layout = stackPrio ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3)) : AnyLayout(HStackLayout(spacing: 8))
+                layout {
                     ForEach(prioStats, id: \.0) { lv, done, all in
                         HStack(spacing: 4) {
-                            Text("\(lv.uppercased()) \(done)/\(all)").font(Comic.title(11)).foregroundStyle(Comic.ink).fixedSize()
+                            Text("\(lv.uppercased()) \(done)/\(all)").font(Comic.title(11)).foregroundStyle(Comic.ink).lineLimit(1).fixedSize()
+                                .frame(minWidth: stackPrio ? 90 : 0, alignment: .leading)
                             GeometryReader { g in
                                 ZStack(alignment: .leading) {
                                     Rectangle().fill(.white)
@@ -759,12 +806,14 @@ extension AuditWidget {
     }
 
     var comicFilter: some View {
-        HStack(spacing: 7) {
+        FlowLayout(spacing: 7, lineSpacing: 6) {
             ForEach(filterCases, id: \.self) { f in
                 let sel = filter == f
                 Button(action: { filterRaw = f.rawValue }) {
                     Text("\(f.label.uppercased()) \(count(f))")
                         .font(Comic.title(12))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundStyle(sel ? .white : Comic.ink)
                         .padding(.horizontal, 6).padding(.vertical, 0.5)
                         .background(sel ? Comic.red : .white)
@@ -777,8 +826,9 @@ extension AuditWidget {
                 .pointingHand()
                 .help(f.help)
             }
-            Spacer(minLength: 0)
         }
+        .padding(.trailing, 3)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func comicRunning(_ it: AuditItem) -> some View {
@@ -808,11 +858,11 @@ extension AuditWidget {
         VStack(spacing: 0) {
             HStack(spacing: 6) {
                 Text("#").frame(width: 24, alignment: .leading)
-                Text("AREA").frame(width: 54, alignment: .leading)
+                if showAreaEst { Text("AREA").frame(width: 54, alignment: .leading) }
                 Text("TUGAS").frame(maxWidth: .infinity, alignment: .leading)
                 Text("PRIO").frame(width: 50, alignment: .leading)
-                Text("EST").frame(width: 30, alignment: .trailing)
-                Text("PR").frame(width: 58, alignment: .leading)
+                if showAreaEst { Text("EST").frame(width: 30, alignment: .trailing) }
+                if showPRColumn { Text("PR").frame(width: 58, alignment: .leading) }
                 Text("STATUS").frame(width: 64, alignment: .center)
             }
             .font(Comic.title(12))
@@ -849,12 +899,21 @@ extension AuditWidget {
             Text(it.id).font(Comic.title(14))
                 .foregroundStyle(it.isRevision ? RevisiColor.comic : it.isRunning ? Comic.red : Comic.ink)
                 .frame(width: 24, alignment: .leading)
-            Text(it.area.uppercased()).font(Comic.bold(11)).foregroundStyle(Comic.ink)
-                .lineLimit(it.area.contains(" ") ? 2 : 1).minimumScaleFactor(0.6)
-                .frame(width: 54, alignment: .leading)
+            if showAreaEst {
+                Text(it.area.uppercased()).font(Comic.bold(11)).foregroundStyle(Comic.ink)
+                    .lineLimit(it.area.contains(" ") ? 2 : 1).minimumScaleFactor(0.6)
+                    .frame(width: 54, alignment: .leading)
+            }
             VStack(alignment: .leading, spacing: 0) {
                 Text(it.task).font(Comic.hand(11)).foregroundStyle(Comic.ink).lineLimit(3)
                     .strikethrough(it.isCancelled, color: Comic.ink)
+                if !showAreaEst {
+                    let meta = [it.area.isEmpty ? nil : it.area.uppercased(), it.estimateMin.map { "EST \(AuditStore.duration($0).uppercased())" }].compactMap { $0 }
+                    if !meta.isEmpty {
+                        Text(meta.joined(separator: " · ")).font(Comic.bold(10)).foregroundStyle(Comic.ink.opacity(0.6)).lineLimit(1)
+                    }
+                }
+                if !showPRColumn, it.pr != nil { PRChips(pr: it.pr, inline: true) }
                 if let tag = dayTag(it) {
                     Text(tag.uppercased()).font(Comic.title(10)).foregroundStyle(Comic.ink)
                         .padding(.horizontal, 3).background(Comic.cyan.opacity(0.5))
@@ -870,9 +929,11 @@ extension AuditWidget {
                 .background(prioColor(it.priority))
                 .overlay(Rectangle().strokeBorder(Comic.ink, lineWidth: 1.2))
                 .frame(width: 50, alignment: .leading)
-            Text(AuditStore.duration(it.estimateMin)).font(Comic.bold(12)).foregroundStyle(Comic.ink)
-                .frame(width: 30, alignment: .trailing)
-            PRChips(pr: it.pr).frame(width: 58, alignment: .leading).clipped()
+            if showAreaEst {
+                Text(AuditStore.duration(it.estimateMin)).font(Comic.bold(12)).foregroundStyle(Comic.ink)
+                    .frame(width: 30, alignment: .trailing)
+            }
+            if showPRColumn { PRChips(pr: it.pr).frame(width: 58, alignment: .leading).clipped() }
             VStack(spacing: 3) {
                 AuditStatusChip(item: it)
                 ConflictChip(item: it)

@@ -52,6 +52,8 @@ struct CaptionBox: View {
         Text(text.uppercased())
             .font(Comic.title(size))
             .foregroundStyle(Comic.ink)
+            .lineLimit(1)
+            .truncationMode(.tail)
             .padding(.horizontal, 8)
             .padding(.vertical, 1)
             .background(Rectangle().fill(color))
@@ -85,6 +87,8 @@ struct ComicPanel<Content: View>: View {
                     Text(trailing.uppercased())
                         .font(Comic.title(13))
                         .foregroundStyle(Comic.ink.opacity(0.75))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 }
             }
             .padding(.top, -2)

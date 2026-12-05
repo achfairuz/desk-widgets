@@ -19,6 +19,8 @@ import Foundation
 //              tanpa menulis state; `conflicts check`: cek sungguhan lewat gh (menulis pr-conflicts.json di folder data)
 // - drag     : drag widget (snap, hit-test pegangan di ketiga tema, event mouse buatan, kunci posisi); lihat
 //              DragSelfTest.swift. Jendela offscreen, mouse sungguhan tidak disentuh
+// - tools    : widget alat per profil + FlowLayout; lihat ProfileToolsSelfTest.swift
+// - resize   : ukuran kartu (kunci, batas, tarik pegangan sudut, kunci posisi); lihat ProfileToolsSelfTest.swift
 // - island   : aturan Dynamic Island (kejadian yang melebarkan, kembali kompak, isi per profil, posisi/lebar
 //              dengan dan tanpa notch, config default nyala); lihat IslandSelfTest.swift
 enum SelfTest {
@@ -160,6 +162,10 @@ enum SelfTest {
             return DragSelfTest.run()
         case "island":
             return IslandSelfTest.run()
+        case "tools":
+            return ProfileToolsSelfTest.tools()
+        case "resize":
+            return ProfileToolsSelfTest.resize()
         case "island-live":
             return IslandSelfTest.live(arg)
         default:
@@ -175,7 +181,8 @@ enum SelfTest {
         func expect(_ ok: Bool, _ what: String) { print((ok ? "ok   " : "GAGAL ") + what); if !ok { fails += 1 } }
         let d = UserDefaults(suiteName: "deskwidgets.selftest.\(ProcessInfo.processInfo.processIdentifier)")!
         func cfg(_ o: [String: Any]) -> ConfigValue { AppConfig.parse(o, defaults: d) }
-        func on(_ c: ConfigValue) -> [String] { c.profile.available.filter(c.isEnabled) }
+        // Widget alat profil (default nyala) diuji di `--selftest tools`; di sini hanya daftar widget biasa.
+        func on(_ c: ConfigValue) -> [String] { c.profile.available.filter { c.isEnabled($0) && !WidgetID.profileTools.contains($0) } }
 
         // Profil dari config
         let devList = ["audit", "timer", "prompt", "emulator"]

@@ -134,7 +134,7 @@ extension TimerWidget {
                                 .truncationMode(.tail)
                                 .frame(maxWidth: 140)
                         } else {
-                            Text(store.running ? "FOKUS!" : "SIAP?")
+                            Text(store.running ? (profile.isDeveloper ? "FOKUS!" : profile.timerFocusWord.replacingOccurrences(of: " ✦", with: "!").uppercased()) : "SIAP?")
                                 .font(Comic.title(14))
                                 .foregroundStyle(Comic.ink)
                         }
@@ -149,11 +149,11 @@ extension TimerWidget {
             HStack(spacing: 5) {
                 Button("−") { store.setMinutes(store.minutesSetting - 1) }
                     .buttonStyle(StickerButtonStyle(fill: .white, size: 15, tilt: 0))
-                ForEach([5, 15, 25], id: \.self) { m in
+                ForEach(profile.timerPresets, id: \.self) { m in
                     Button("\(m)") { store.setMinutes(m) }
                         .buttonStyle(StickerButtonStyle(
                             fill: store.minutesSetting == m && store.totalSeconds >= 60 ? Comic.yellow : .white,
-                            size: 15, tilt: m == 15 ? 2 : -2))
+                            size: 15, tilt: m == profile.timerPresets[1] ? 2 : -2))
                 }
                 Button("+") { store.setMinutes(store.minutesSetting + 1) }
                     .buttonStyle(StickerButtonStyle(fill: .white, size: 15, tilt: 0))

@@ -4,9 +4,13 @@ import AppKit
 // MARK: - Profil (config.json `profile.name`)
 //
 // Profil menentukan set widget, layout default, dan apakah app terhubung ke sesi PM/AI:
-// - developer : seperti sebelumnya (Audit diisi PM lewat deskctl, Prompt, popup PM/agent, herdr, emulator, cek PR).
-// - marketing : Tugas (mode manual), Kalender, Jadwal, Catatan, Timer, Tautan Cepat, Target/KPI.
-// - design    : Tugas (mode manual), Catatan, Timer, Palet Warna, Moodboard.
+// - developer : seperti sebelumnya (Audit diisi PM lewat deskctl, Prompt, popup PM/agent, herdr, emulator, cek PR)
+//               + Alat Dev (Xcode / Android Studio / VS Code / Terminal / GitHub, PR terbuka milik pengguna, repo).
+// - marketing : Tugas (mode manual, kategori Konten/Iklan/Laporan), Kalender, Jadwal, Catatan, Timer, Tautan Cepat,
+//               Target/KPI, Palet + Kanal Marketing (Meta Ads, Analytics, Instagram, TikTok, Canva, kalender konten).
+// - design    : Tugas (mode manual, kategori Desain/Review/Handoff), Catatan, Timer, Palet Warna, Moodboard, Tautan
+//               + Alat Desain (Figma / FigCraft / Photoshop…, file terbaru, ambil warna layar ke Palet).
+// Widget alat profil (devtools / designtools / channels) default nyala di profilnya; lihat WidgetID.profileTools.
 // Di luar developer tidak ada Prompt/herdr/emulator/popup PM/agent/cek konflik PR, dan watcher-nya berhenti.
 // Ganti dari menu bar (Profil) atau `deskctl config set profile.name marketing`; app mengikuti tanpa restart.
 
@@ -40,9 +44,76 @@ enum ProfileKind: String, CaseIterable, Sendable {
         }
     }
 
-    /// Widget yang bisa diaktifkan di profil ini (urutan = urutan menu).
+    /// Widget yang bisa diaktifkan di profil ini (urutan = urutan menu). Tiap profil punya set sendiri: marketing
+    /// tanpa Moodboard, desain tanpa Target/KPI, dan masing-masing widget alatnya (`tool`) di akhir.
     var available: [String] {
-        isDeveloper ? WidgetID.all : WidgetID.common + WidgetID.extra
+        switch self {
+        case .developer: return WidgetID.all + [tool]
+        case .marketing: return WidgetID.common + ["links", "kpi", "palette", tool]
+        case .design: return WidgetID.common + ["palette", "moodboard", "links", tool]
+        }
+    }
+
+    /// Widget alat khusus profil ini (default nyala, lihat WidgetID.profileTools).
+    var tool: String {
+        switch self {
+        case .developer: return "devtools"
+        case .marketing: return "channels"
+        case .design: return "designtools"
+        }
+    }
+
+    /// Kategori tugas mode manual (disimpan di field `area`); developer: kosong (area dari PM).
+    var taskCategories: [String] {
+        switch self {
+        case .developer: return []
+        case .marketing: return ["Konten", "Iklan", "Laporan"]
+        case .design: return ["Desain", "Review", "Handoff"]
+        }
+    }
+
+    /// Preset menit Timer.
+    var timerPresets: [Int] {
+        switch self {
+        case .developer: return [5, 15, 25]
+        case .marketing: return [15, 30, 45]
+        case .design: return [25, 50, 90]
+        }
+    }
+
+    /// Kata di bawah angka timer saat berjalan.
+    var timerFocusWord: String {
+        switch self {
+        case .developer: return "fokus ✦"
+        case .marketing: return "eksekusi ✦"
+        case .design: return "sesi desain ✦"
+        }
+    }
+
+    /// Emoji kartu Tugas (Pastel / Anime) dan judul bawaan.
+    func taskEmoji(anime: Bool) -> String {
+        switch self {
+        case .developer: return anime ? "🏮" : "📋"
+        case .marketing: return "📣"
+        case .design: return "🎨"
+        }
+    }
+
+    var taskTitle: String {
+        switch self {
+        case .developer: return "Audit UI"
+        case .marketing: return "Tugas Marketing"
+        case .design: return "Tugas Desain"
+        }
+    }
+
+    /// Judul widget Catatan per profil.
+    var notesTitle: String {
+        switch self {
+        case .developer: return "Catatan"
+        case .marketing: return "Ide & Catatan"
+        case .design: return "Catatan Desain"
+        }
     }
 
     /// Widget aktif bawaan profil (dipakai selama `widgets.byProfile.<nama>` belum diatur).
@@ -82,7 +153,8 @@ struct ProfiledRoot<Content: View>: View {
 // MARK: - Layout default per profil
 
 extension Layouts {
-    // Marketing (Pastel & Anime): Kalender + Jadwal | Timer + Catatan | Tugas + Target | Tautan (+ widget opsional).
+    // Marketing (Pastel & Anime): Kalender + Jadwal | Timer + Catatan | Tugas + Target | Kanal Marketing + Tautan
+    // (+ Palet opsional).
     static let marketingClassic: [WidgetSpec] = [
         WidgetSpec(id: "calendar", cardSize: NSSize(width: 300, height: 320), defaultTopLeft: NSPoint(x: 24, y: 18)),
         WidgetSpec(id: "timeline", cardSize: NSSize(width: 300, height: 500), defaultTopLeft: NSPoint(x: 24, y: 354)),
@@ -90,9 +162,9 @@ extension Layouts {
         WidgetSpec(id: "notes", cardSize: NSSize(width: 280, height: 500), defaultTopLeft: NSPoint(x: 340, y: 354)),
         WidgetSpec(id: "audit", cardSize: NSSize(width: 460, height: 500), defaultTopLeft: NSPoint(x: 636, y: 18)),
         WidgetSpec(id: "kpi", cardSize: NSSize(width: 460, height: 320), defaultTopLeft: NSPoint(x: 636, y: 534)),
-        WidgetSpec(id: "links", cardSize: NSSize(width: 300, height: 320), defaultTopLeft: NSPoint(x: 1112, y: 18)),
-        WidgetSpec(id: "palette", cardSize: NSSize(width: 300, height: 250), defaultTopLeft: NSPoint(x: 1112, y: 354)),
-        WidgetSpec(id: "moodboard", cardSize: NSSize(width: 300, height: 234), defaultTopLeft: NSPoint(x: 1112, y: 620)),
+        WidgetSpec(id: "channels", cardSize: NSSize(width: 340, height: 430), defaultTopLeft: NSPoint(x: 1112, y: 18)),
+        WidgetSpec(id: "links", cardSize: NSSize(width: 340, height: 230), defaultTopLeft: NSPoint(x: 1112, y: 464)),
+        WidgetSpec(id: "palette", cardSize: NSSize(width: 340, height: 144), defaultTopLeft: NSPoint(x: 1112, y: 710)),
     ]
 
     static let marketingComic: [WidgetSpec] = [
@@ -100,41 +172,45 @@ extension Layouts {
         WidgetSpec(id: "calendar", cardSize: NSSize(width: 330, height: 300), defaultTopLeft: NSPoint(x: 288, y: 18)),
         WidgetSpec(id: "timeline", cardSize: NSSize(width: 594, height: 220), defaultTopLeft: NSPoint(x: 24, y: 332)),
         WidgetSpec(id: "notes", cardSize: NSSize(width: 594, height: 250), defaultTopLeft: NSPoint(x: 24, y: 566)),
-        WidgetSpec(id: "audit", cardSize: NSSize(width: 520, height: 480), defaultTopLeft: NSPoint(x: 632, y: 18)),
-        WidgetSpec(id: "kpi", cardSize: NSSize(width: 520, height: 304), defaultTopLeft: NSPoint(x: 632, y: 512)),
-        WidgetSpec(id: "links", cardSize: NSSize(width: 260, height: 380), defaultTopLeft: NSPoint(x: 1166, y: 18)),
-        WidgetSpec(id: "palette", cardSize: NSSize(width: 260, height: 200), defaultTopLeft: NSPoint(x: 1166, y: 412)),
-        WidgetSpec(id: "moodboard", cardSize: NSSize(width: 260, height: 190), defaultTopLeft: NSPoint(x: 1166, y: 626)),
+        WidgetSpec(id: "audit", cardSize: NSSize(width: 500, height: 480), defaultTopLeft: NSPoint(x: 632, y: 18)),
+        WidgetSpec(id: "kpi", cardSize: NSSize(width: 500, height: 304), defaultTopLeft: NSPoint(x: 632, y: 512)),
+        WidgetSpec(id: "channels", cardSize: NSSize(width: 300, height: 420), defaultTopLeft: NSPoint(x: 1146, y: 18)),
+        WidgetSpec(id: "links", cardSize: NSSize(width: 300, height: 200), defaultTopLeft: NSPoint(x: 1146, y: 452)),
+        WidgetSpec(id: "palette", cardSize: NSSize(width: 300, height: 150), defaultTopLeft: NSPoint(x: 1146, y: 666)),
     ]
 
-    // Desain (Pastel & Anime): Timer + Catatan | Tugas + Palet | Moodboard (+ widget opsional).
+    // Desain (Pastel & Anime): Timer + Catatan | Tugas + Palet | Alat Desain + Moodboard | Tautan + Kalender + Jadwal.
     static let designClassic: [WidgetSpec] = [
         WidgetSpec(id: "timer", cardSize: NSSize(width: 280, height: 320), defaultTopLeft: NSPoint(x: 24, y: 18)),
         WidgetSpec(id: "notes", cardSize: NSSize(width: 280, height: 500), defaultTopLeft: NSPoint(x: 24, y: 354)),
         WidgetSpec(id: "audit", cardSize: NSSize(width: 440, height: 460), defaultTopLeft: NSPoint(x: 320, y: 18)),
         WidgetSpec(id: "palette", cardSize: NSSize(width: 440, height: 360), defaultTopLeft: NSPoint(x: 320, y: 494)),
-        WidgetSpec(id: "moodboard", cardSize: NSSize(width: 340, height: 500), defaultTopLeft: NSPoint(x: 776, y: 18)),
-        WidgetSpec(id: "links", cardSize: NSSize(width: 340, height: 320), defaultTopLeft: NSPoint(x: 776, y: 534)),
-        WidgetSpec(id: "calendar", cardSize: NSSize(width: 300, height: 320), defaultTopLeft: NSPoint(x: 1132, y: 18)),
-        WidgetSpec(id: "timeline", cardSize: NSSize(width: 300, height: 250), defaultTopLeft: NSPoint(x: 1132, y: 354)),
-        WidgetSpec(id: "kpi", cardSize: NSSize(width: 300, height: 234), defaultTopLeft: NSPoint(x: 1132, y: 620)),
+        WidgetSpec(id: "designtools", cardSize: NSSize(width: 340, height: 440), defaultTopLeft: NSPoint(x: 776, y: 18)),
+        WidgetSpec(id: "moodboard", cardSize: NSSize(width: 340, height: 380), defaultTopLeft: NSPoint(x: 776, y: 474)),
+        WidgetSpec(id: "links", cardSize: NSSize(width: 320, height: 320), defaultTopLeft: NSPoint(x: 1132, y: 18)),
+        WidgetSpec(id: "calendar", cardSize: NSSize(width: 320, height: 280), defaultTopLeft: NSPoint(x: 1132, y: 354)),
+        WidgetSpec(id: "timeline", cardSize: NSSize(width: 320, height: 206), defaultTopLeft: NSPoint(x: 1132, y: 648)),
     ]
 
     static let designComic: [WidgetSpec] = [
         WidgetSpec(id: "timer", cardSize: NSSize(width: 250, height: 300), defaultTopLeft: NSPoint(x: 24, y: 18)),
         WidgetSpec(id: "notes", cardSize: NSSize(width: 330, height: 300), defaultTopLeft: NSPoint(x: 288, y: 18)),
         WidgetSpec(id: "palette", cardSize: NSSize(width: 594, height: 250), defaultTopLeft: NSPoint(x: 24, y: 332)),
-        WidgetSpec(id: "links", cardSize: NSSize(width: 594, height: 220), defaultTopLeft: NSPoint(x: 24, y: 596)),
+        WidgetSpec(id: "designtools", cardSize: NSSize(width: 594, height: 220), defaultTopLeft: NSPoint(x: 24, y: 596)),
         WidgetSpec(id: "audit", cardSize: NSSize(width: 500, height: 440), defaultTopLeft: NSPoint(x: 632, y: 18)),
         WidgetSpec(id: "moodboard", cardSize: NSSize(width: 500, height: 344), defaultTopLeft: NSPoint(x: 632, y: 472)),
-        WidgetSpec(id: "calendar", cardSize: NSSize(width: 300, height: 300), defaultTopLeft: NSPoint(x: 1146, y: 18)),
-        WidgetSpec(id: "timeline", cardSize: NSSize(width: 300, height: 250), defaultTopLeft: NSPoint(x: 1146, y: 332)),
-        WidgetSpec(id: "kpi", cardSize: NSSize(width: 300, height: 220), defaultTopLeft: NSPoint(x: 1146, y: 596)),
+        WidgetSpec(id: "links", cardSize: NSSize(width: 300, height: 300), defaultTopLeft: NSPoint(x: 1146, y: 18)),
+        WidgetSpec(id: "calendar", cardSize: NSSize(width: 300, height: 300), defaultTopLeft: NSPoint(x: 1146, y: 332)),
+        WidgetSpec(id: "timeline", cardSize: NSSize(width: 300, height: 170), defaultTopLeft: NSPoint(x: 1146, y: 646)),
     ]
+
+    // Alat Dev di profil developer: kolom kanan di bawah Emulator (tabel developer lain tidak berubah).
+    static let devToolsClassic = WidgetSpec(id: "devtools", cardSize: NSSize(width: 256, height: 250), defaultTopLeft: NSPoint(x: 1196, y: 652))
+    static let devToolsComic = WidgetSpec(id: "devtools", cardSize: NSSize(width: 204, height: 360), defaultTopLeft: NSPoint(x: 1256, y: 537))
 
     static func table(_ kind: ThemeKind, _ profile: ProfileKind) -> [WidgetSpec] {
         switch profile {
-        case .developer: return kind == .comic ? comic : classic
+        case .developer: return kind == .comic ? comic + [devToolsComic] : classic + [devToolsClassic]
         case .marketing: return kind == .comic ? marketingComic : marketingClassic
         case .design: return kind == .comic ? designComic : designClassic
         }
@@ -333,6 +409,8 @@ struct KitButton: View {
                     .buttonStyle(PillButtonStyle(fill: p.soft, selected: primary))
             }
         }
+        .lineLimit(1)
+        .fixedSize()        // label tombol tidak pernah dipecah per huruf di kartu sempit
         .pointingHand()
         .help(help)
     }

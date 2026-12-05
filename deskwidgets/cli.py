@@ -57,15 +57,20 @@ USAGE = """Pakai:
                                           clipboard: salin teks ke clipboard (Linux/Windows, UI web)
   deskctl config enable-widget <id>…      aktifkan widget (audit calendar schedule timer notes prompt
   deskctl config disable-widget <id>…     pmDialog herdr emulator); widget mati tidak tampil & tidak polling.
-                                          Di profil marketing/design: audit calendar schedule timer notes links
-                                          kpi palette moodboard (tersimpan di widgets.byProfile.<profil>)
+                                          Di profil marketing: audit calendar schedule timer notes links kpi
+                                          palette; design: audit calendar schedule timer notes palette moodboard
+                                          links (tersimpan di widgets.byProfile.<profil>)
                                           island = Dynamic Island app macOS, semua profil, default nyala
                                           (dimatikan lewat widgets.disabled)
+                                          widget alat profil, default nyala di profilnya (widgets.disabled):
+                                          devtools (Alat Dev, developer), channels (Kanal Marketing, marketing),
+                                          designtools (Alat Desain, design)
   deskctl config set profile.name <developer|marketing|design>
                                           profil app macOS: set widget + layout per peran. developer = seperti
                                           biasa (PM/AI); marketing = Tugas manual, Kalender, Jadwal, Catatan, Timer,
-                                          Tautan Cepat, Target/KPI; design = Tugas manual, Catatan, Timer, Palet
-                                          Warna, Moodboard (folder gambar: config set moodboard.dir <folder>)
+                                          Tautan Cepat, Target/KPI, Kanal Marketing; design = Tugas manual, Catatan,
+                                          Timer, Palet Warna, Moodboard (folder gambar: config set moodboard.dir
+                                          <folder>), Alat Desain; developer juga punya Alat Dev
   deskctl config add-template "<label>" ["<teks>"]   chip aksi cepat di widget Prompt (teks default = label)
   deskctl config remove-template "<label>"
   deskctl config add-repo <nama|owner/nama> <label> [--owner <org>]
@@ -104,6 +109,19 @@ USAGE = """Pakai:
   deskctl palette new "<nama>" [hex…]     palet baru, mis. new "Brand" "#FF8FB8" 5B4A6B
   deskctl palette add <id|nama> <hex>…    tambah warna ke palet
   deskctl palette remove <id|nama> [hex]  hapus satu warna, atau seluruh palet
+  deskctl tools [list] [--json]          ringkasan widget alat profil aktif (nyala/mati), tautan Figma, rencana
+                                          konten 7 hari ke depan
+  deskctl tools figma [list] [--json]     tautan Figma widget Alat Desain (design-tools.json)
+  deskctl tools figma add <url> ["<judul>"]
+                                          hanya alamat figma.com; tanpa judul = bagian akhir URL
+  deskctl tools figma remove <id|judul>
+  deskctl content [list] [--json]         rencana konten widget Kanal Marketing (content-plan.json), urut tanggal
+  deskctl content add <tanggal> "<judul>" [kanal] [status]
+                                          tanggal YYYY-MM-DD | hari-ini | besok | +N (hari dari sekarang);
+                                          status ide | draft | terjadwal | tayang (default ide)
+  deskctl content status <id|judul> <status>
+  deskctl content move <id|judul> <tanggal>
+  deskctl content remove <id|judul>       (juga: deskctl tools content ...)
   deskctl note "<teks>"                   tambah baris "HH:MM <teks>" ke Catatan hari ini (notes/<tanggal>.txt);
                                           perubahan status audit & notify dicatat otomatis (matikan:
                                           deskctl config set notes.autoLog false)
@@ -211,7 +229,7 @@ def _config(o, sub, args):
                                                ("  app " + e["app"]) if e["backend"] in ("terminal", "tmux") else ""))
         prof = core.profile_name(c)
         o.print("profil  : %s" % prof)
-        o.print("widgets : %s" % " ".join(w for w in core.profile_widgets(c) if not (w == "herdr" and e["backend"] != "herdr")))
+        o.print("widgets : %s" % " ".join(w for w in core.active_widgets(c) if not (w == "herdr" and e["backend"] != "herdr")))
         o.print("island  : %s" % ("nyala" if core.default_on_enabled(c, "island") else "mati (widgets.disabled)"))
         o.print("prefix  : %s" % e["prefix"])
         for t in e["templates"]:
@@ -288,7 +306,11 @@ def _config(o, sub, args):
             if w not in avail:
                 raise core.DeskError("widget tidak dikenal%s: %s (pilih: %s)" % (
                     "" if prof == "developer" else " di profil " + prof, a, " ".join(avail + core.DEFAULT_ON_WIDGETS)))
+            if w in core.PROFILE_TOOLS.values():      # profile tool widget: on by default, widgets.disabled
+                core.set_default_on(c, w, sub == "enable-widget")
+                continue
             rest.append(w)
+        avail = [w for w in avail if w not in core.PROFILE_TOOLS.values()]
         for w in rest:
             if sub == "enable-widget" and w not in ws:
                 ws.append(w)
@@ -573,6 +595,96 @@ def _palette(o, args):
         usage_exit(o, "pakai: deskctl palette [list] | new \"<nama>\" [hex...] | add <id|nama> <hex>... | remove <id|nama> [hex]")
 
 
+def _json_flag(args):
+    """(args without --json, whether --json was given)."""
+    return [a for a in args if a != "--json"], "--json" in args
+
+
+def _emit(o, res, as_json):
+    if as_json:
+        o.print(json.dumps(res.as_dict(), ensure_ascii=False, indent=2))
+    else:
+        o.result(res)
+
+
+def _figma(o, args):
+    args, as_json = _json_flag(args)
+    sub = args[0] if args else "list"
+    a = args[1:]
+    if sub == "list" and not a:
+        items = core.figma_read()
+        if as_json:
+            o.print(json.dumps({"figma": items}, ensure_ascii=False, indent=2))
+            return
+        if not items:
+            o.print("belum ada tautan Figma (tambah: deskctl tools figma add <url> [\"<judul>\"])")
+        for it in items:
+            o.print("%-4s %-24s %s" % (it.get("id"), it.get("title") or "", it.get("url") or ""))
+    elif sub == "add" and 1 <= len(a) <= 2 and a[0]:
+        _emit(o, core.figma_add(a[0], a[1] if len(a) > 1 else ""), as_json)
+    elif sub == "remove" and len(a) == 1:
+        _emit(o, core.figma_remove(a[0]), as_json)
+    else:
+        usage_exit(o, "pakai: deskctl tools figma [list] | add <url> [\"<judul>\"] | remove <id|judul>")
+
+
+def _content(o, args):
+    args, as_json = _json_flag(args)
+    sub = args[0] if args else "list"
+    a = args[1:]
+    if sub == "list" and not a:
+        items = core.content_read()
+        if as_json:
+            o.print(json.dumps({"items": items}, ensure_ascii=False, indent=2))
+            return
+        if not items:
+            o.print("belum ada rencana konten (tambah: deskctl content add <tanggal> \"<judul>\" [kanal] [status])")
+        for it in items:
+            o.print(core.content_line(it))
+    elif sub == "add" and 2 <= len(a) <= 4 and a[1]:
+        _emit(o, core.content_add(a[0], a[1], a[2] if len(a) > 2 else "", a[3] if len(a) > 3 else "ide"), as_json)
+    elif sub == "status" and len(a) == 2:
+        _emit(o, core.content_status(a[0], a[1]), as_json)
+    elif sub == "move" and len(a) == 2:
+        _emit(o, core.content_move(a[0], a[1]), as_json)
+    elif sub == "remove" and len(a) == 1:
+        _emit(o, core.content_remove(a[0]), as_json)
+    else:
+        usage_exit(o, "pakai: deskctl content [list] | add <tanggal> \"<judul>\" [kanal] [status] |"
+                      " status <id|judul> <status> | move <id|judul> <tanggal> | remove <id|judul>")
+
+
+_TOOL_TITLES = {"devtools": "Alat Dev", "designtools": "Alat Desain", "channels": "Kanal Marketing"}
+
+
+def _tools(o, args):
+    sub = next((x for x in args if x != "--json"), "list")
+    if sub == "figma":
+        rest = list(args)
+        rest.remove("figma")
+        return _figma(o, rest)
+    if sub == "content":
+        rest = list(args)
+        rest.remove("content")
+        return _content(o, rest)
+    args, as_json = _json_flag(args)
+    if args not in ([], ["list"]):
+        usage_exit(o, "pakai: deskctl tools [list] [--json] | figma ... | content ...")
+    s = core.tools_summary()
+    if as_json:
+        o.print(json.dumps(s, ensure_ascii=False, indent=2))
+        return
+    o.print("profil  : %s" % s["profile"])
+    o.print("widget  : %s (%s) %s" % (s["tool"], _TOOL_TITLES[s["tool"]],
+                                      "nyala" if s["toolOn"] else "mati (widgets.disabled)"))
+    o.print("figma   : %d tautan" % len(s["figma"]))
+    for it in s["figma"]:
+        o.print("  %-4s %-22s %s" % (it.get("id"), it.get("title") or "", it.get("url") or ""))
+    o.print("konten  : %d rencana dalam 7 hari ke depan" % s["contentNext7Days"])
+    for it in s["content"]:
+        o.print("  " + core.content_line(it))
+
+
 def _cal(o, args):
     import datetime
     import re
@@ -786,6 +898,10 @@ def run(argv, o):
         _kpi(o, args)
     elif cmd in ("palette", "palet"):
         _palette(o, args)
+    elif cmd in ("tools", "alat"):
+        _tools(o, args)
+    elif cmd in ("content", "konten"):
+        _content(o, args)
     elif cmd == "timer":
         _timer(o, args)
     elif cmd == "schedule":
