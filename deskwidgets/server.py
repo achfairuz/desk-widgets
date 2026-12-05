@@ -90,7 +90,20 @@ def public_config(c):
             "calendar": e["calendar"], "legacy": e["legacy"], "theme": theme_name(c), "path": core.config_path()}
 
 
+def sessions_view(c=None):
+    """PM sessions for the web UI (newest = active first) and where a new prompt goes. No herdr calls."""
+    c = c if c is not None else core.load_config()
+    e = core.eff(c)
+    ss = [{"pane": s["pane"], "backend": s["backend"], "tab": core.session_label(s), "workspace": s.get("workspace") or "",
+           "at": s.get("at")} for s in core.sessions_read()]
+    use = ss[0] if ss and (e["follow"] != "fixed" or not e["target"]) else None
+    return {"follow": e["follow"], "sessions": ss,
+            "target": {"pane": use["pane"], "tab": use["tab"], "source": "active"} if use else
+                      {"pane": e["target"], "tab": "", "source": "fixed" if e["follow"] == "fixed" else "config"}}
+
+
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
+PANE_RE = re.compile(r"^[A-Za-z0-9_:%.@$-]{1,60}$")
 ITEM_RE = re.compile(r"^[A-Za-z0-9_.-]{1,20}$")
 
 
@@ -184,6 +197,7 @@ class Hub(object):
     TOPICS = {
         "audit": ("audit.json", "pr-conflicts.json"), "config": ("config.json",), "messages": ("pm-messages.json",),
         "history": ("prompt-history.json",), "dialog": ("pm-hook-event.json",), "timer": ("timer-state.json",),
+        "sessions": ("pm-sessions.json",),
         "schedule": ("schedule.json",), "agents": ("agent-attention.json",),
     }
 
@@ -673,11 +687,11 @@ class Handler(BaseHTTPRequestHandler):
         if route == ("POST", "/messages/notify"):
             b = self._json_body()
             r = core.notify(str(b.get("title") or ""), str(b.get("body") or ""), str(b.get("item") or ""),
-                            str(b.get("url") or ""))
+                            str(b.get("url") or ""), env_origin=False)
             return self._json(dict(r.as_dict(), ok=True))
         if route == ("POST", "/messages/reply"):
             b = self._json_body()
-            r = core.reply(str(b.get("text") or ""), str(b.get("item") or ""))
+            r = core.reply(str(b.get("text") or ""), str(b.get("item") or ""), env_origin=False)
             return self._json(dict(r.as_dict(), ok=True))
         if route == ("GET", "/dialog"):
             be = backends.from_config()
@@ -710,6 +724,7 @@ class Handler(BaseHTTPRequestHandler):
             "noteDates": core.notes_dates(), "schedule": core.schedule_events(),
             "messages": core.messages_read(), "history": history_view(),
             "dialog": core.hook_dialog(be.can_send_keys, be.can_read),
+            "sessions": sessions_view(c),
             "agents": agents.public(agents.read_state()),
             "conflicts": conflicts.public(conflicts.read_state()),
         }
@@ -757,20 +772,30 @@ class Handler(BaseHTTPRequestHandler):
         if len(text) > 20000:
             raise HTTPError(400, "prompt too long")
         parent = b.get("parent") if isinstance(b.get("parent"), str) and re.fullmatch(r"[0-9A-Fa-f-]{36}", b.get("parent")) else None
+        pick = b.get("pane") if isinstance(b.get("pane"), str) and PANE_RE.match(b.get("pane")) else None
         c = core.load_config()
-        be = backends.from_config(c)
+        # A reply in a conversation goes back to the pane of its first prompt; otherwise the active PM session.
+        origin = None
+        if parent:
+            root = next((e for e in core.history_read() if e.get("id") == parent), None)
+            origin = core.hook_origin(root)
+        be, r = backends.routed(c, origin=origin, pick=pick)
         msg = core.prompt_message(item, text, paths, core.eff(c)["prefix"])
         err = be.send(msg)
         status = "gagal" if err else ("dry-run" if backends.dry_run() else "terkirim")
-        entry = core.history_add(item, text.strip(), status, err, paths, parent)
-        return self._json({"ok": err is None, "error": err, "entry": entry, "backend": be.info(),
+        entry = core.history_add(item, text.strip(), status, err, paths, parent,
+                                 pane=r["target"] if r["source"] not in ("fixed", "config") else None,
+                                 pane_backend=r["backend"], tab=r.get("tab"))
+        return self._json({"ok": err is None, "error": err, "entry": entry, "backend": be.info(), "route": r,
                            "clipboard": be.kind == "clipboard"}, 200 if err is None else 502)
 
     def _answer(self, b):
-        be = backends.from_config()
-        d = core.hook_dialog(be.can_send_keys, be.can_read)
+        be0 = backends.from_config()
+        d = core.hook_dialog(be0.can_send_keys, be0.can_read)
         if not d or d["id"] != b.get("id"):
             raise HTTPError(409, "this dialog is no longer open")
+        # Answer the session that asked (its pane), not terminal.target.
+        be, r = backends.routed(origin=core.hook_origin(d))
         action = b.get("action")
         if action == "allow":
             if d["kind"] != "permission" or not d["options"]:
@@ -786,9 +811,9 @@ class Handler(BaseHTTPRequestHandler):
         else:
             raise HTTPError(400, "action must be allow, cancel or reply")
         if err:
-            return self._json({"ok": False, "error": err}, 502)
+            return self._json({"ok": False, "error": err, "route": r}, 502)
         core.hook_clear(d["id"])
-        return self._json({"ok": True})
+        return self._json({"ok": True, "route": r})
 
     def _image(self, name):
         pth = core.image_path(name)
@@ -862,6 +887,7 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="open the dashboard in the default browser")
     ap.add_argument("--token-file", default=None)
     a = ap.parse_args(argv)
+    core.ORIGIN_FROM_ENV = False      # this process's own pane is not the origin of web UI actions
     if a.host not in ("127.0.0.1", "localhost", "::1"):
         sys.stderr.write("deskctl serve: warning: listening on %s, not only on this computer\n" % a.host)
     try:

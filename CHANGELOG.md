@@ -2,13 +2,49 @@
 
 ## Unreleased
 
+### Replies go back to the PM session that asked
+
+- Fix: with several PM sessions (Claude Code in different herdr/tmux panes), every reply from the widgets went to the
+  single `terminal.target`, so an answer to a question from one tab could land in another tab.
+- `deskctl hook`, `notify`, `reply` and the `audit` commands record the origin pane (`HERDR_PANE_ID`, or
+  `TMUX_PANE`) and the herdr tab name in what they write. Answers to a PM popup, choice buttons and replies to a PM
+  message go to that pane. A closed origin pane: text falls back to the active session with a note in the widget;
+  key presses are never redirected.
+- New `pm-sessions.json`: the PM sessions that sent a `UserPromptSubmit` / `Notification` hook or a `notify`, newest
+  (= active) first, closed panes dropped. `deskctl sessions [--json]`, `deskctl sessions prune`.
+- Prompt widget (macOS app): sends to the active session by default and shows its tab (`→ widget`), with a small
+  picker for another session. Replies in a conversation go to the pane of its first prompt (`pane`/`tab` in
+  `prompt-history.json`).
+- New config key `terminal.follow` = `active` (default) | `fixed`; `terminal.target` is now the fallback until a
+  session is recorded, or the pinned target with `fixed`.
+- PM popup: one per pane (`pm-hook-event.json` keeps the newest event at the top level for older readers, plus
+  `events`), shows the tab name and how many other sessions wait. With a screen-reading backend the active session's
+  screen is read and other sessions' hooks raise their popups.
+- Web UI server: `POST /api/prompt` routes the same way (optional `pane`), `/api/dialog/answer` answers the origin
+  pane, `/api/state` has `sessions`; web UI actions never take the server's own pane as their origin.
+- `DeskWidgets --selftest routing`; Python tests in `tests/test_routing.py`.
+
 ### Dynamic Island (native macOS app)
 
+- Redesign so it looks like part of the hardware: pure black, no outline in any theme (the Comic yellow outline and
+  the Anime accent outline are gone), no coloured shadow. With a notch the top edge sits flat on the screen edge,
+  the top corners curve inwards like the MacBook notch and the bottom corners are continuous; without a notch it is
+  a floating black capsule.
+- Motion: one spring (response 0.46, damping 0.76) for width, height and corner radii; content enters with blur +
+  scale + fade (the large card's parts staggered) and exits faster; a new event makes the pill bounce before it
+  expands; hover in after 120 ms, out after a 300 ms grace. The panel is resized before it grows and after the
+  spring settles, and its content view is pinned to the top centre, so the pill is never clipped and does not jump a
+  frame. Reduce motion turns it all off; nothing animates while idle.
+- Layout: compact = status icon + task number left of the notch, timer (or clock) right of it. Large card: no more
+  header row repeating the compact content; date and today's progress sit beside the notch, the task title wraps to
+  two lines instead of being cut, a large SF Rounded timer with round buttons, the last PM message (two lines) and
+  the alerts. SF Pro / SF Rounded hierarchy with soft grey secondary text; the theme accent only on icons, progress
+  and buttons.
 - New: an iPhone-style black pill at the top centre of the main screen. On a Mac with a notch it hangs from the notch
   (width from `NSScreen.auxiliaryTopLeftArea` / `auxiliaryTopRightArea`, height from `safeAreaInsets`) with its
   content left and right of it; without a notch it sits just below the menu bar. Non-activating panel above the menu
   bar, on every Space, not in Mission Control / ⌘Tab; it follows screen changes.
-- Three states that morph with a spring (width, height, corner radius; content cross-fades):
+- Three states that morph with a spring (width, height, corner radius; content blurs and fades in):
   - **compact** (idle): running task on the left, time left on the timer (rolling digits) or the clock on the right;
     nothing to show = a small pill.
   - **expanded** for 4 seconds on a new event: timer finished, task status changed, PM news (`deskctl notify` /
@@ -17,7 +53,7 @@
   - **large** on hover or click: running task + today's progress, timer with start / pause / reset, last PM message,
     and the alerts, each opening the existing action (PM dialog popup, **Buka pane**, the PR, the task detail).
 - Follows the profile (`marketing` / `design`: timer, manual tasks and a reminder 10 minutes before the next calendar
-  event; no PM, agents or PRs) and the theme (accent, fonts, a thick outline in Comic; the pill stays black).
+  event; no PM, agents or PRs) and the theme (accent on icons, progress and buttons; fonts; the pill stays black with no outline).
   Honours **Reduce motion**; nothing animates while idle.
 - Uses the existing stores and watchers (no new polling); system notifications for the same events stay.
 - On by default for old and new configs, in every profile. Menu bar item **Dynamic Island**, or

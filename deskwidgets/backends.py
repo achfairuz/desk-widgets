@@ -443,6 +443,24 @@ def from_config(c=None):
     return HerdrBackend(e["target"], t)
 
 
+def for_route(r, c=None):
+    """Backend for a core.route() result: the routed pane on its own backend (herdr/tmux), else the config one."""
+    c = c if c is not None else core.load_config()
+    t = c.get("terminal") if isinstance(c.get("terminal"), dict) else {}
+    if not r or r.get("source") in ("fixed", "config"):
+        return from_config(c)
+    if r.get("backend") == "tmux":
+        return TmuxBackend(r.get("target") or "", t)
+    return HerdrBackend(r.get("target") or "", t)
+
+
+def routed(c=None, origin=None, pick=None):
+    """(backend, route) for text going to a PM session; see core.route()."""
+    c = c if c is not None else core.load_config()
+    r = core.route(c, origin=origin, pick=pick)
+    return for_route(r, c), r
+
+
 # ---------------------------------------------------------------------------------------------------------
 # OS notifications
 

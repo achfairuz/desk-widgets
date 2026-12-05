@@ -8,7 +8,7 @@ import Foundation
 //   "org": "<owner default>", "default": "<repo default>",
 //   "repos": [{"owner": "<org>", "name": "<repo>", "label": "<chip>"}],
 //   "terminal": {"backend": "herdr|tmux|terminal", "target": "…", "app": "Terminal|iTerm2",
-//                "herdrPath": "…", "herdrSocket": "…", "tmuxPath": "…"},
+//                "herdrPath": "…", "herdrSocket": "…", "tmuxPath": "…", "follow": "active|fixed"},
 //   "widgets": {"enabled": ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog", "herdr", "emulator"],
 //               "byProfile": {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
 //                             "design": ["audit", "timer", "notes", "palette", "moodboard"]}},
@@ -92,6 +92,8 @@ enum BackendKind: String, Sendable, CaseIterable {
     case herdr, tmux, terminal
 }
 
+enum TerminalFollow: String, Sendable { case active, fixed }
+
 struct ConfigValue: Equatable, Sendable {
     var org: String
     var repos: [RepoRef]
@@ -102,6 +104,9 @@ struct ConfigValue: Equatable, Sendable {
     var herdrPath: String
     var herdrSocket: String
     var tmuxPath: String
+    /// `terminal.follow`: active (bawaan) = widget Prompt mengirim ke sesi PM yang terakhir dipakai (pm-sessions.json),
+    /// terminal.target hanya cadangan; fixed = selalu terminal.target. Jawaban popup/kabar tetap ke pane asalnya.
+    var follow: TerminalFollow = .active
     /// Widget aktif untuk profil yang sedang dipakai (developer: widgets.enabled; lainnya: widgets.byProfile.<nama>).
     var enabledWidgets: [String]
     /// `widgets.disabled`: widget default-nyala (WidgetID.defaultOn) yang dimatikan, berlaku di semua profil.
@@ -290,6 +295,7 @@ final class AppConfig: @unchecked Sendable {
             herdrSocket: str(term["herdrSocket"]).map(expand)
                 ?? ProcessInfo.processInfo.environment["HERDR_SOCKET_PATH"] ?? home + "/.config/herdr/herdr.sock",
             tmuxPath: str(term["tmuxPath"]).map(expand) ?? tmuxDefault,
+            follow: str(term["follow"])?.lowercased() == "fixed" ? .fixed : .active,
             enabledWidgets: enabled,
             disabledWidgets: ((obj["widgets"] as? [String: Any])?["disabled"] as? [String] ?? []).map(WidgetID.normalize),
             profile: profile,
