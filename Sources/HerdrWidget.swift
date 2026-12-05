@@ -96,37 +96,9 @@ final class HerdrStore: ObservableObject {
     }
 }
 
-/// Lapisan klik + drag: klik tanpa menggeser = aksi; menggeser = memindah jendela.
-struct ClickOrDragArea: NSViewRepresentable {
-    var onClick: () -> Void
-    var onHover: (Bool) -> Void
-
-    final class V: NSView {
-        var onClick: () -> Void = {}
-        var onHover: (Bool) -> Void = { _ in }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func updateTrackingAreas() {
-            super.updateTrackingAreas()
-            trackingAreas.forEach(removeTrackingArea)
-            addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
-                                           owner: self, userInfo: nil))
-        }
-        override func mouseEntered(with event: NSEvent) { onHover(true); NSCursor.pointingHand.push() }
-        override func mouseExited(with event: NSEvent) { onHover(false); NSCursor.pop() }
-        override func mouseDown(with event: NSEvent) {
-            guard let w = window else { return }
-            let before = w.frame.origin
-            w.performDrag(with: event) // kembali setelah mouse dilepas
-            let after = w.frame.origin
-            if abs(before.x - after.x) < 2 && abs(before.y - after.y) < 2 { onClick() }
-        }
-    }
-    func makeNSView(context: Context) -> V { let v = V(); v.onClick = onClick; v.onHover = onHover; return v }
-    func updateNSView(_ v: V, context: Context) { v.onClick = onClick; v.onHover = onHover }
-}
-
 struct HerdrWidget: View {
     @Environment(\.palette) private var p
+    @Environment(\.widgetLifted) private var lifted
     @ObservedObject var store: HerdrStore
     @State var hover = false
 
@@ -180,9 +152,9 @@ struct HerdrWidget: View {
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
                 .strokeBorder(hover ? p.accentSoft : p.cardStroke, lineWidth: 1.5)
         )
-        .shadow(color: p.shadow.opacity(hover ? 1.4 : 1), radius: hover ? 11 : 9, x: 0, y: 4)
-        .scaleEffect(hover ? 1.015 : 1)
-        .animation(.easeOut(duration: 0.15), value: hover)
+        .shadow(color: p.shadow.opacity(hover || lifted ? 1.4 : 1), radius: lifted ? 12 : (hover ? 11 : 9), x: 0, y: lifted ? 6 : 4)
+        .scaleEffect(hover && !lifted ? 1.015 : 1)
+        .animation(Motion.anim(.easeOut(duration: 0.15)), value: hover)
         .overlay(ClickOrDragArea(onClick: { store.open() }, onHover: { hover = $0 }))
         .help("Klik untuk membuka herdr di Terminal")
         .padding(Theme.shadowPad)

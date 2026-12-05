@@ -36,6 +36,9 @@ enum DebugLog {
 /// Jendela borderless yang menempel di desktop tapi tetap bisa menjadi key window.
 final class WidgetWindow: NSWindow {
     let widgetID: String
+    /// Diisi ThemedRoot (WidgetMotion.swift): efek terangkat saat drag + animasi muncul/hilang.
+    weak var motion: WidgetMotion?
+    var fadeToken = 0
     init(id: String, size: NSSize) {
         widgetID = id
         super.init(contentRect: NSRect(origin: .zero, size: size),
@@ -235,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 UserDefaults.standard.set([o.x, o.y], forKey: Layouts.posKey(win.widgetID, self.currentKind))
             }
         }
-        if !hidden { w.orderFrontRegardless() }
+        if !hidden { w.fadeIn() }
         windows.append(w)
     }
 
@@ -281,9 +284,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         applyLayout(currentKind, animate: true)
     }
 
+    /// "Kunci posisi": widget tidak bisa digeser (Reset posisi tetap bekerja).
+    @objc private func toggleLock() {
+        WidgetLock.isOn.toggle()
+        rebuildMenu()
+    }
+
     @objc private func toggleHidden() {
         hidden.toggle()
-        for w in windows { hidden ? w.orderOut(nil) : w.orderFrontRegardless() }
+        for w in windows { hidden ? w.fadeOut() : w.fadeIn() }
         rebuildMenu()
     }
 
@@ -302,8 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             if on, existing == nil {
                 makeWindow(id)
             } else if !on, let w = existing {
-                w.orderOut(nil)
-                w.contentView = nil
+                w.fadeOut { w.contentView = nil }
                 windows.removeAll { $0 === w }
                 if id == "emulator" { emulator?.stop(); emulator = nil }
                 if id == "herdr" { herdr?.stop(); herdr = nil }
@@ -374,6 +382,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         m.addItem(title)
         m.addItem(.separator())
         m.addItem(item("Reset posisi", #selector(resetPositions)))
+        let lock = item("Kunci posisi", #selector(toggleLock))
+        lock.state = WidgetLock.isOn ? .on : .off
+        m.addItem(lock)
         m.addItem(item("Pengaturan (config.json)…", #selector(openRepoConfig)))
         m.addItem(item(hidden ? "Tampilkan widget" : "Sembunyikan widget", #selector(toggleHidden)))
         let widgetsItem = NSMenuItem(title: "Widget", action: nil, keyEquivalent: "")

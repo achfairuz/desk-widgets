@@ -72,6 +72,7 @@ struct ComicPanel<Content: View>: View {
     /// Kontrol kecil di baris caption (sebelum teks trailing), mis. navigasi tanggal.
     var accessory: AnyView? = nil
     @ViewBuilder var content: () -> Content
+    @Environment(\.widgetLifted) private var lifted
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
@@ -92,9 +93,9 @@ struct ComicPanel<Content: View>: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(ZStack { shape.fill(fill); Halftone().clipShape(shape) })
-        .overlay(shape.strokeBorder(Comic.ink, lineWidth: Comic.line))
-        .background(shape.fill(Comic.ink).offset(x: 6, y: 6))
+        .background(ZStack { shape.fill(fill); Halftone().clipShape(shape) }.overlay(DragHandle()))   // area kosong panel
+        .overlay(shape.strokeBorder(Comic.ink, lineWidth: Comic.line).allowsHitTesting(false))
+        .background(shape.fill(Comic.ink).offset(x: lifted ? 9 : 6, y: lifted ? 9 : 6))
         .rotationEffect(.degrees(tilt))
         .padding(Theme.shadowPad)
     }
@@ -107,18 +108,34 @@ struct StickerButtonStyle: ButtonStyle {
     var size: CGFloat = 16
     var tilt: Double = -2
     func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed
+        StickerLabel(label: configuration.label, pressed: configuration.isPressed, fill: fill, text: text, size: size, tilt: tilt)
+    }
+}
+
+private struct StickerLabel<L: View>: View {
+    let label: L
+    let pressed: Bool
+    let fill: Color
+    let text: Color
+    let size: CGFloat
+    let tilt: Double
+    @State private var hover = false
+    var body: some View {
         let shape = RoundedRectangle(cornerRadius: 4, style: .continuous)
-        return configuration.label
+        // Hover: stiker sedikit "terangkat" (bayangan keras memanjang); ditekan: menempel.
+        let lift: CGFloat = pressed ? 0 : (hover ? 4.5 : 3)
+        return label
             .font(Comic.title(size))
             .foregroundStyle(text)
             .padding(.horizontal, 9)
             .padding(.vertical, 2)
             .background(shape.fill(fill))
             .overlay(shape.strokeBorder(Comic.ink, lineWidth: 2.5))
-            .background(shape.fill(Comic.ink).offset(x: pressed ? 0 : 3, y: pressed ? 0 : 3))
-            .offset(x: pressed ? 3 : 0, y: pressed ? 3 : 0)
+            .background(shape.fill(Comic.ink).offset(x: lift, y: lift))
+            .offset(x: 3 - lift, y: 3 - lift)
             .rotationEffect(.degrees(tilt))
+            .animation(Motion.anim(.easeOut(duration: 0.1)), value: pressed)
+            .trackHover($hover)
     }
 }
 

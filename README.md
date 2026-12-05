@@ -500,7 +500,14 @@ cd desk-widgets
 ./build.sh                                  # -> build/DeskWidgets.app
 ./build.sh --install                        # build and copy to /Applications
 DESKWIDGETS_HOME=$(mktemp -d) build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config   # headless checks
+DESKWIDGETS_HOME=$(mktemp -d) build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest drag     # widget dragging
 ```
+
+Moving widgets (native macOS app): drag a card by its header (Comic theme: the caption box) or by an empty part of
+the card. While you drag, the card lifts slightly and snaps to the screen edges and to the edges of nearby widgets
+(within 8 pt; hold ⌘ to move freely). Positions are saved per theme. Menu bar → **Kunci posisi** locks all widgets
+in place; **Reset posisi** still works while locked. Animations are short and one-shot (nothing runs while idle) and
+are turned off by System Settings → Accessibility → Display → **Reduce motion**.
 
 The bundle id defaults to `io.github.deskwidgets.DeskWidgets` (override with `DESKWIDGETS_BUNDLE_ID`); an existing
 install keeps its id so permissions and window positions survive upgrades.

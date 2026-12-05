@@ -116,6 +116,8 @@ extension TimerWidget {
                             .monospacedDigit()
                             .foregroundStyle(Comic.ink)
                             .shadow(color: .white, radius: 0, x: 2, y: 2)
+                            .contentTransition(.numericText(countsDown: true))
+                            .animation(Motion.anim(Motion.value), value: timeText)
                         HStack(spacing: 2) {
                             ForEach(0..<10, id: \.self) { i in
                                 Rectangle()
@@ -326,6 +328,7 @@ extension NotesWidget {
             bubble.fill(Comic.paper)
             Halftone(opacity: 0.05).clipShape(bubble)
             bubble.stroke(Comic.ink, style: StrokeStyle(lineWidth: Comic.line, lineJoin: .round))
+            DragHandle()   // area kosong balon (di belakang caption + editor)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     CaptionBox(text: title, color: Comic.yellow)
@@ -386,7 +389,7 @@ extension HerdrWidget {
         .background(Rectangle().fill(Comic.ink).offset(x: hover ? 3 : 6, y: hover ? 3 : 6))
         .offset(x: hover ? 2 : 0, y: hover ? 2 : 0)
         .rotationEffect(.degrees(-0.8))
-        .animation(.easeOut(duration: 0.12), value: hover)
+        .animation(Motion.anim(.easeOut(duration: 0.12)), value: hover)
         .overlay(ClickOrDragArea(onClick: { store.open() }, onHover: { hover = $0 }))
         .help("Klik untuk membuka herdr di Terminal")
         .padding(Theme.shadowPad)

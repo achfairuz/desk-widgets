@@ -14,6 +14,8 @@ import Foundation
 //              tidak ditulis)
 // - conflicts: PR yang dipantau dari audit.json (owner/repo) + uji aturan konflik (classify/merge) tanpa gh dan
 //              tanpa menulis state; `conflicts check`: cek sungguhan lewat gh (menulis pr-conflicts.json di folder data)
+// - drag     : drag widget (snap, hit-test pegangan di ketiga tema, event mouse buatan, kunci posisi); lihat
+//              DragSelfTest.swift. Jendela offscreen, mouse sungguhan tidak disentuh
 enum SelfTest {
     static func runIfRequested() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -145,6 +147,8 @@ enum SelfTest {
             for m in PMMessageStore.shared.messages {
                 print("\(m.kind ?? "notify") item=\(m.item ?? "-") title=\(m.title.debugDescription) body=\(m.body.debugDescription)")
             }
+        case "drag":
+            return DragSelfTest.run()
         default:
             print("selftest tidak dikenal: \(cmd)"); return 2
         }
