@@ -50,7 +50,8 @@ final class AuditDetail {
     private(set) var prompt: PromptStore?
     private var panel: AuditDetailPanel?
 
-    func configure(audit: AuditStore, prompt: PromptStore) {
+    /// `prompt` nil di luar profil developer (tidak ada widget Prompt / sesi PM).
+    func configure(audit: AuditStore, prompt: PromptStore?) {
         self.audit = audit
         self.prompt = prompt
         AuditDebug.start()
@@ -66,7 +67,7 @@ final class AuditDetail {
         close()
         audit.selectedId = id
         let card = AuditDetailCard(audit: audit, id: id, promptAvailable: promptVisible)
-        let host = NSHostingView(rootView: ThemedRoot(content: card))
+        let host = NSHostingView(rootView: ThemedRoot(content: ProfiledRoot(content: card)))
         let size = host.fittingSize
         let p = AuditDetailPanel(size: size)
         p.appearance = NSAppearance(named: ThemeManager.shared.kind == .anime ? .darkAqua : .aqua)
@@ -221,6 +222,7 @@ struct AuditTimelineEntry: Identifiable {
         case "lanjut": return "Lanjut"
         case "selesai": return "Selesai"
         case "batal": return "Batal"
+        case "belum": return "Dibuka lagi"
         default: return kind.capitalized
         }
     }
@@ -234,6 +236,7 @@ struct AuditTimelineEntry: Identifiable {
         case "revisi": return "arrow.triangle.2.circlepath"
         case "selesai": return "checkmark"
         case "batal": return "xmark"
+        case "belum": return "arrow.uturn.backward"
         default: return "circle.fill"
         }
     }
@@ -266,6 +269,23 @@ struct AuditDetailCard: View {
     let id: String
     let promptAvailable: Bool
     @State private var copied = false
+    /// Mode manual (profil non-developer): tanpa bagian PR dan tombol PM; status diubah langsung di sini.
+    @Environment(\.profile) private var profile
+    @State private var confirmDelete = false
+
+    var manual: Bool { !profile.isDeveloper }
+
+    func setStatus(_ s: String) { audit.manualSetStatus(id, s) }
+
+    func deleteTask() {
+        if confirmDelete {
+            AuditDetail.shared.close()
+            audit.manualRemove(id)
+        } else {
+            confirmDelete = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3) { confirmDelete = false }
+        }
+    }
 
     static let width: CGFloat = 380
     static let dayTimeFmt: DateFormatter = {
@@ -350,6 +370,7 @@ struct AuditDetailCard: View {
     }
 
     func statusActions(_ it: AuditItem) -> [StatusAction] {
+        if manual { return [] }
         var out: [StatusAction] = []
         if it.isHold { out.append(.resume) }
         if it.isRunning || (it.isHold && ["berjalan", "revisi"].contains(it.holdFrom ?? "berjalan")) { out.append(.waitPR) }
@@ -422,7 +443,7 @@ struct AuditDetailCard: View {
             if it.isRevision, let n = it.revisionNote {
                 classicSection("Revisi terakhir") { Text(n).font(Theme.font(12)).foregroundStyle(p.ink).fixedSize(horizontal: false, vertical: true) }
             }
-            if let pr = it.pr {
+            if let pr = it.pr, !manual {
                 classicSection("Pull request") {
                     if prs.isEmpty {
                         Text(pr).font(Theme.font(12)).foregroundStyle(p.ink)
@@ -453,13 +474,29 @@ struct AuditDetailCard: View {
                     }
                 }
             }
+            if manual {
+                FlowRow(spacing: 6) {
+                    ForEach(ManualTasks.statuses, id: \.self) { s in
+                        Button(action: { setStatus(s) }) { Text(StatusColor.label(s)) }
+                            .buttonStyle(PillButtonStyle(fill: p.soft, selected: it.status == s))
+                            .help("Ubah status ke \(StatusColor.label(s).lowercased())")
+                            .pointingHand()
+                    }
+                    Button(action: deleteTask) { Label(confirmDelete ? "Yakin hapus?" : "Hapus", systemImage: "trash") }
+                        .buttonStyle(PillButtonStyle(fill: Color(hex: 0xE5484D).opacity(confirmDelete ? 0.55 : 0.2)))
+                        .help(confirmDelete ? "Klik sekali lagi untuk menghapus" : "Hapus tugas ini")
+                        .pointingHand()
+                }
+            }
             HStack(spacing: 8) {
+                if !manual {
                 Button(action: { AuditDetail.shared.askPM(it) }) { Label("Tanya PM", systemImage: "bubble.left.fill") }
                     .buttonStyle(PillButtonStyle(fill: p.soft, selected: promptAvailable))
                     .disabled(!promptAvailable)
                     .help(promptAvailable ? "Pilih #\(it.id) di Prompt Audit dan fokuskan kotak teks (tidak mengirim)"
                                           : "Widget Prompt Audit sedang disembunyikan")
                     .pointingHand()
+                }
                 Button(action: { doCopy(it) }) { Label(copied ? "Tersalin" : "Salin", systemImage: copied ? "checkmark" : "doc.on.doc") }
                     .buttonStyle(PillButtonStyle(fill: p.soft))
                     .help(AuditDetail.copyText(it))
@@ -622,7 +659,7 @@ struct AuditDetailCard: View {
             if it.isRevision, let n = it.revisionNote {
                 comicSection("REVISI TERAKHIR") { Text(n).font(Comic.hand(12)).foregroundStyle(Comic.ink).fixedSize(horizontal: false, vertical: true) }
             }
-            if let pr = it.pr {
+            if let pr = it.pr, !manual {
                 comicSection("PULL REQUEST") {
                     if prs.isEmpty {
                         Text(pr).font(Comic.hand(12)).foregroundStyle(Comic.ink)
@@ -655,7 +692,24 @@ struct AuditDetailCard: View {
                 }
                 .padding(.bottom, 3)
             }
+            if manual {
+                FlowRow(spacing: 8) {
+                    ForEach(ManualTasks.statuses, id: \.self) { s in
+                        Button(action: { setStatus(s) }) { Text(StatusColor.label(s).uppercased()) }
+                            .buttonStyle(StickerButtonStyle(fill: it.status == s ? Comic.cyan : .white, size: 13, tilt: 0))
+                            .help("Ubah status ke \(StatusColor.label(s).lowercased())")
+                            .pointingHand()
+                    }
+                    Button(action: deleteTask) { Text(confirmDelete ? "YAKIN HAPUS?" : "HAPUS") }
+                        .buttonStyle(StickerButtonStyle(fill: confirmDelete ? Comic.red : .white,
+                                                        text: confirmDelete ? .white : Comic.ink, size: 13, tilt: 1))
+                        .help(confirmDelete ? "Klik sekali lagi untuk menghapus" : "Hapus tugas ini")
+                        .pointingHand()
+                }
+                .padding(.bottom, 3)
+            }
             HStack(spacing: 10) {
+                if !manual {
                 Button(action: { AuditDetail.shared.askPM(it) }) { Text("TANYA PM!") }
                     .buttonStyle(StickerButtonStyle(fill: promptAvailable ? Comic.red : .white,
                                                     text: promptAvailable ? .white : Comic.ink.opacity(0.4), size: 14, tilt: -2))
@@ -663,6 +717,7 @@ struct AuditDetailCard: View {
                     .help(promptAvailable ? "Pilih #\(it.id) di Prompt Audit dan fokuskan kotak teks (tidak mengirim)"
                                           : "Widget Prompt Audit sedang disembunyikan")
                     .pointingHand()
+                }
                 Button(action: { doCopy(it) }) { Text(copied ? "TERSALIN ✓" : "SALIN") }
                     .buttonStyle(StickerButtonStyle(fill: Comic.yellow, size: 14, tilt: 1))
                     .help(AuditDetail.copyText(it))

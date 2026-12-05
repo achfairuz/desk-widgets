@@ -11,9 +11,15 @@
     "target": "pm:0.0",
     "app": "Terminal"
   },
+  "profile": { "name": "developer" },
   "widgets": {
-    "enabled": ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog"]
+    "enabled": ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog"],
+    "byProfile": {
+      "marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
+      "design": ["audit", "timer", "notes", "palette", "moodboard"]
+    }
   },
+  "moodboard": { "dir": "~/Pictures/moodboard" },
   "prompt": {
     "prefix": "[Widget Audit #{item}]",
     "templates": [

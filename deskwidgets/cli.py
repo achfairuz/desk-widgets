@@ -56,7 +56,14 @@ USAGE = """Pakai:
                                           terminal: "" (tab depan), "<jendela>:<tab>", atau tty "/dev/ttys003";
                                           clipboard: salin teks ke clipboard (Linux/Windows, UI web)
   deskctl config enable-widget <id>…      aktifkan widget (audit calendar schedule timer notes prompt
-  deskctl config disable-widget <id>…     pmDialog herdr emulator); widget mati tidak tampil & tidak polling
+  deskctl config disable-widget <id>…     pmDialog herdr emulator); widget mati tidak tampil & tidak polling.
+                                          Di profil marketing/design: audit calendar schedule timer notes links
+                                          kpi palette moodboard (tersimpan di widgets.byProfile.<profil>)
+  deskctl config set profile.name <developer|marketing|design>
+                                          profil app macOS: set widget + layout per peran. developer = seperti
+                                          biasa (PM/AI); marketing = Tugas manual, Kalender, Jadwal, Catatan, Timer,
+                                          Tautan Cepat, Target/KPI; design = Tugas manual, Catatan, Timer, Palet
+                                          Warna, Moodboard (folder gambar: config set moodboard.dir <folder>)
   deskctl config add-template "<label>" ["<teks>"]   chip aksi cepat di widget Prompt (teks default = label)
   deskctl config remove-template "<label>"
   deskctl config add-repo <nama|owner/nama> <label> [--owner <org>]
@@ -83,6 +90,18 @@ USAGE = """Pakai:
                                           pertanyaan PM; --clear (Stop/UserPromptSubmit/PostToolUse) -> tutup popup.
                                           Hanya sesi PM: env DESKWIDGETS_ROLE=pm, atau cwd di config pm.cwd
   deskctl ask --from-hook                 sama dengan `deskctl hook`
+  deskctl links [list]                    widget Tautan Cepat (links.json)
+  deskctl links add "<judul>" <url|path>  tambah tautan: alamat web, mailto:, atau path file/app
+  deskctl links remove <id|judul>
+  deskctl kpi [list]                      widget Target/KPI (kpi.json)
+  deskctl kpi add "<label>" <target> [capaian] [satuan]
+  deskctl kpi set <id|label> <capaian>    capaian baru; "+5" = tambah 5 dari nilai sekarang
+  deskctl kpi target <id|label> <target>  ubah angka target
+  deskctl kpi remove <id|label>
+  deskctl palette [list]                  widget Palet Warna (palette.json)
+  deskctl palette new "<nama>" [hex…]     palet baru, mis. new "Brand" "#FF8FB8" 5B4A6B
+  deskctl palette add <id|nama> <hex>…    tambah warna ke palet
+  deskctl palette remove <id|nama> [hex]  hapus satu warna, atau seluruh palet
   deskctl note "<teks>"                   tambah baris "HH:MM <teks>" ke Catatan hari ini (notes/<tanggal>.txt);
                                           perubahan status audit & notify dicatat otomatis (matikan:
                                           deskctl config set notes.autoLog false)
@@ -188,7 +207,9 @@ def _config(o, sub, args):
         o.print("config  : %s%s" % (CONFIG, "  (format lama; jalankan: deskctl config migrate)" if e["legacy"] else ""))
         o.print("backend : %s  target %s%s" % (e["backend"], e["target"] or "(belum diatur)",
                                                ("  app " + e["app"]) if e["backend"] in ("terminal", "tmux") else ""))
-        o.print("widgets : %s" % " ".join(w for w in e["widgets"] if not (w == "herdr" and e["backend"] != "herdr")))
+        prof = core.profile_name(c)
+        o.print("profil  : %s" % prof)
+        o.print("widgets : %s" % " ".join(w for w in core.profile_widgets(c) if not (w == "herdr" and e["backend"] != "herdr")))
         o.print("prefix  : %s" % e["prefix"])
         for t in e["templates"]:
             o.print("template: %-16s -> %s" % (t.get("label"), t.get("text") or t.get("label")))
@@ -233,6 +254,10 @@ def _config(o, sub, args):
             v = json.loads(args[1])
         except ValueError:
             v = args[1]
+        if args[0] == "profile.name":
+            v = core.norm_profile(v)
+            if not v:
+                raise core.DeskError("profil tidak dikenal: %s (pilih: %s)" % (args[1], " ".join(core.PROFILES)))
         set_key(c, args[0], v)
     elif sub == "unset" and len(args) == 1:
         set_key(c, args[0], None)
@@ -248,16 +273,25 @@ def _config(o, sub, args):
             t["app"] = app
         c["terminal"] = t
     elif sub in ("enable-widget", "disable-widget") and args:
-        ws = list(core.eff(c)["widgets"])
+        prof = core.profile_name(c)
+        avail = core.profile_available(prof)
+        ws = list(core.profile_widgets(c))
         for a in args:
             w = core.norm_widget(a)
-            if w not in core.WIDGETS:
-                raise core.DeskError("widget tidak dikenal: %s (pilih: %s)" % (a, " ".join(core.WIDGETS)))
+            if w not in avail:
+                raise core.DeskError("widget tidak dikenal%s: %s (pilih: %s)" % (
+                    "" if prof == "developer" else " di profil " + prof, a, " ".join(avail)))
             if sub == "enable-widget" and w not in ws:
                 ws.append(w)
             if sub == "disable-widget" and w in ws:
                 ws.remove(w)
-        c["widgets"] = dict(c.get("widgets") or {}, enabled=[w for w in core.WIDGETS if w in ws])
+        cur = c.get("widgets") if isinstance(c.get("widgets"), dict) else {}
+        if prof == "developer":
+            c["widgets"] = dict(cur, enabled=[w for w in avail if w in ws])
+        else:  # other profiles keep their own list; widgets.enabled (developer) stays as it is
+            by = dict(cur.get("byProfile") if isinstance(cur.get("byProfile"), dict) else {})
+            by[prof] = [w for w in avail if w in ws]
+            c["widgets"] = dict(cur, byProfile=by)
     elif sub == "add-template" and 1 <= len(args) <= 2:
         ts = [dict(t) for t in core.eff(c)["templates"]]
         text = args[1] if len(args) > 1 and args[1] else args[0]
@@ -473,6 +507,63 @@ def _conflicts(o, args):
     o.print("%d PR konflik dari %d PR%s" % (n, len(prs), "" if once else " (tersimpan %s)" % (st.get("checkedAt") or "-")))
 
 
+def _links(o, args):
+    sub = args[0] if args else "list"
+    a = args[1:]
+    if sub == "list" and not a:
+        items = core.links_read()
+        if not items:
+            o.print("belum ada tautan (tambah: deskctl links add \"<judul>\" <url|path>)")
+        for it in items:
+            o.print("%-4s %-24s %s" % (it.get("id"), it.get("title") or "", it.get("url") or ""))
+    elif sub == "add" and len(a) == 2 and a[1]:
+        o.result(core.links_add(a[0], a[1]))
+    elif sub == "remove" and len(a) == 1:
+        o.result(core.links_remove(a[0]))
+    else:
+        usage_exit(o, "pakai: deskctl links [list] | add \"<judul>\" <url|path> | remove <id|judul>")
+
+
+def _kpi(o, args):
+    sub = args[0] if args else "list"
+    a = args[1:]
+    if sub == "list" and not a:
+        items = core.kpi_read()
+        if not items:
+            o.print("belum ada target (tambah: deskctl kpi add \"<label>\" <target> [capaian] [satuan])")
+        for it in items:
+            o.print(core.kpi_line(it))
+    elif sub == "add" and 2 <= len(a) <= 4 and a[0]:
+        o.result(core.kpi_add(a[0], a[1], a[2] if len(a) > 2 else 0, a[3] if len(a) > 3 else ""))
+    elif sub in ("set", "target") and len(a) == 2:
+        o.result(core.kpi_set(a[0], a[1], "target" if sub == "target" else "current"))
+    elif sub == "remove" and len(a) == 1:
+        o.result(core.kpi_remove(a[0]))
+    else:
+        usage_exit(o, "pakai: deskctl kpi [list] | add \"<label>\" <target> [capaian] [satuan] | set <id|label> <capaian> |"
+                      " target <id|label> <target> | remove <id|label>")
+
+
+def _palette(o, args):
+    sub = args[0] if args else "list"
+    a = args[1:]
+    if sub == "list" and not a:
+        items = core.palette_read()
+        if not items:
+            o.print("belum ada palet (buat: deskctl palette new \"<nama>\" [hex...])")
+        for it in items:
+            cs = it.get("colors") if isinstance(it.get("colors"), list) else []
+            o.print("%-4s %-20s %s" % (it.get("id"), it.get("name") or "", " ".join(str(c) for c in cs)))
+    elif sub == "new" and a and a[0]:
+        o.result(core.palette_new(a[0], a[1:]))
+    elif sub == "add" and len(a) >= 2:
+        o.result(core.palette_add(a[0], a[1:]))
+    elif sub == "remove" and 1 <= len(a) <= 2:
+        o.result(core.palette_remove(a[0], a[1] if len(a) > 1 else None))
+    else:
+        usage_exit(o, "pakai: deskctl palette [list] | new \"<nama>\" [hex...] | add <id|nama> <hex>... | remove <id|nama> [hex]")
+
+
 def _cal(o, args):
     import datetime
     import re
@@ -680,6 +771,12 @@ def run(argv, o):
         if not args:
             usage_exit(o, "pakai: deskctl note \"<teks>\"")
         o.result(core.note_append(" ".join(args)))
+    elif cmd == "links":
+        _links(o, args)
+    elif cmd == "kpi":
+        _kpi(o, args)
+    elif cmd in ("palette", "palet"):
+        _palette(o, args)
     elif cmd == "timer":
         _timer(o, args)
     elif cmd == "schedule":

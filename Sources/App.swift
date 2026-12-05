@@ -61,7 +61,8 @@ struct WidgetSpec {
 }
 
 enum Layouts {
-    static let ids = ["calendar", "timer", "timeline", "herdr", "notes", "audit", "emulator", "prompt"]
+    static let ids = ["calendar", "timer", "timeline", "herdr", "notes", "audit", "emulator", "prompt",
+                      "links", "kpi", "palette", "moodboard"]
 
     // Pastel & Anime: Kalender + Timer di atas, Jadwal | herdr + Catatan di bawah (tidak berubah).
     static let classic: [WidgetSpec] = [
@@ -90,13 +91,18 @@ enum Layouts {
         WidgetSpec(id: "prompt", cardSize: NSSize(width: 600, height: 262), defaultTopLeft: NSPoint(x: 646, y: 652)),
     ]
 
-    static func spec(_ id: String, _ kind: ThemeKind) -> WidgetSpec {
-        (kind == .comic ? comic : classic).first { $0.id == id }!
+    /// Ukuran + posisi default widget di tema dan profil ini (tabel per profil di Profile.swift). Widget yang tidak
+    /// ada di profil itu (mis. render uji) memakai spec dari profil lain.
+    static func spec(_ id: String, _ kind: ThemeKind, _ profile: ProfileKind = AppConfig.shared.value.profile) -> WidgetSpec {
+        if let s = table(kind, profile).first(where: { $0.id == id }) { return s }
+        return ProfileKind.allCases.lazy.compactMap { table(kind, $0).first { $0.id == id } }.first!
     }
 
-    /// Pastel & Anime berbagi kunci lama `pos.<id>`; Komik punya kunci sendiri.
-    static func posKey(_ id: String, _ kind: ThemeKind) -> String {
-        kind == .comic ? "pos.comic.\(id)" : "pos.\(id)"
+    /// Posisi tersimpan per profil dan per tema. Developer: Pastel & Anime berbagi kunci lama `pos.<id>`, Komik
+    /// `pos.comic.<id>`; profil lain `pos.<profil>.<id>` / `pos.<profil>.comic.<id>`.
+    static func posKey(_ id: String, _ kind: ThemeKind, _ profile: ProfileKind = .developer) -> String {
+        let base = profile.isDeveloper ? "pos." : "pos.\(profile.rawValue)."
+        return kind == .comic ? "\(base)comic.\(id)" : "\(base)\(id)"
     }
 }
 
@@ -111,8 +117,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var herdr: HerdrStore?
     private let audit = AuditStore()
     private var emulator: EmulatorStore?
+    private var links: LinksStore?
+    private var kpi: KPIStore?
+    private var palettes: PaletteStore?
+    private var moodboard: MoodboardStore?
     private var configTimer: Timer?
     private var appliedWidgets: [String] = []
+    /// Profil yang sedang diterapkan (nil = belum ada; lihat applyWidgetConfig).
+    private var appliedProfile: ProfileKind?
+    private var profile: ProfileKind { appliedProfile ?? AppConfig.shared.value.profile }
     private lazy var prompt = PromptStore()
     private var control: ControlWatcher!
     private var themeSub: AnyCancellable?
@@ -130,16 +143,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         UNUserNotificationCenter.current().delegate = self
         timeline = TimelineStore()
         control = ControlWatcher(timer: timer, eventStore: timeline.store)
-        AuditDetail.shared.configure(audit: audit, prompt: prompt)
         PMDialogWatcher.shared.openHerdr = { [weak self] in self?.openHerdr() }
-        PMDialogWatcher.shared.prompt = prompt
         AgentAttentionWatcher.shared.openHerdr = { [weak self] in self?.openHerdr() }
-        AgentAttentionWatcher.shared.start()
-        PRConflictWatcher.shared.start()
-        PMMessagePopup.prompt = prompt
-        PMMessageStore.shared.start()
 
-        applyWidgetConfig()
+        applyWidgetConfig()      // juga menyalakan/mematikan layanan PM/agent/PR sesuai profil (applyProfileServices)
         // config.json bisa diubah dari luar (deskctl config …): terapkan widget aktif / backend baru.
         configTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -203,7 +210,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func makeWindow(_ id: String) {
-        let spec = Layouts.spec(id, currentKind)
+        let spec = Layouts.spec(id, currentKind, profile)
         let size = windowSize(spec)
         let w = WidgetWindow(id: id, size: size)
         let root: AnyView
@@ -219,9 +226,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             if emulator == nil { emulator = EmulatorStore() }
             root = AnyView(EmulatorWidget(store: emulator!))
         case "prompt": root = AnyView(PromptWidget(store: prompt, audit: audit))
+        case "links":
+            if links == nil { links = LinksStore() }
+            root = AnyView(LinksWidget(store: links!))
+        case "kpi":
+            if kpi == nil { kpi = KPIStore() }
+            root = AnyView(KPIWidget(store: kpi!))
+        case "palette":
+            if palettes == nil { palettes = PaletteStore() }
+            root = AnyView(PaletteWidget(store: palettes!))
+        case "moodboard":
+            if moodboard == nil { moodboard = MoodboardStore() }
+            root = AnyView(MoodboardWidget(store: moodboard!))
         default: root = AnyView(NotesWidget(store: notes))
         }
-        let host = NSHostingView(rootView: ThemedRoot(content: root.frame(maxWidth: .infinity, maxHeight: .infinity)))
+        let host = NSHostingView(rootView: ThemedRoot(content: ProfiledRoot(content: root.frame(maxWidth: .infinity, maxHeight: .infinity))))
         host.sizingOptions = []
         host.frame = NSRect(origin: .zero, size: size)
         host.autoresizingMask = [.width, .height]
@@ -232,19 +251,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             MainActor.assumeIsolated {
                 guard let self, !self.programmaticMove, let win = n.object as? WidgetWindow else { return }
                 let o = win.frame.origin
-                UserDefaults.standard.set([o.x, o.y], forKey: Layouts.posKey(win.widgetID, self.currentKind))
+                UserDefaults.standard.set([o.x, o.y], forKey: Layouts.posKey(win.widgetID, self.currentKind, self.profile))
             }
         }
         if !hidden { w.orderFrontRegardless() }
         windows.append(w)
     }
 
-    /// Pindahkan/ubah ukuran semua jendela ke layout tema `kind` (posisi tersimpan per tema).
+    /// Pindahkan/ubah ukuran semua jendela ke layout tema `kind` di profil aktif (posisi tersimpan per profil + tema).
     private func applyLayout(_ kind: ThemeKind, animate: Bool) {
         programmaticMove = true
         defer { programmaticMove = false }
         for w in windows {
-            let spec = Layouts.spec(w.widgetID, kind)
+            let spec = Layouts.spec(w.widgetID, kind, profile)
             let origin = savedOrigin(spec, kind) ?? defaultOrigin(spec)
             let frame = NSRect(origin: origin, size: windowSize(spec))
             if w.frame != frame { w.setFrame(frame, display: true, animate: animate && !hidden) }
@@ -261,7 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     }
 
     private func savedOrigin(_ spec: WidgetSpec, _ kind: ThemeKind) -> NSPoint? {
-        guard let a = UserDefaults.standard.array(forKey: Layouts.posKey(spec.id, kind)) as? [Double], a.count == 2 else { return nil }
+        guard let a = UserDefaults.standard.array(forKey: Layouts.posKey(spec.id, kind, profile)) as? [Double], a.count == 2 else { return nil }
         let p = NSPoint(x: a[0], y: a[1])
         let rect = NSRect(origin: p, size: NSSize(width: 60, height: 60)).offsetBy(dx: 40, dy: 40)
         return NSScreen.screens.contains { $0.visibleFrame.intersects(rect) } ? p : nil
@@ -271,13 +290,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         programmaticMove = true
         defer { programmaticMove = false }
         for w in windows where !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) {
-            w.setFrameOrigin(defaultOrigin(Layouts.spec(w.widgetID, currentKind)))
+            w.setFrameOrigin(defaultOrigin(Layouts.spec(w.widgetID, currentKind, profile)))
         }
     }
 
-    /// Reset posisi memakai default tema yang sedang aktif.
+    /// Reset posisi memakai default tema dan profil yang sedang aktif.
     @objc private func resetPositions() {
-        for w in windows { UserDefaults.standard.removeObject(forKey: Layouts.posKey(w.widgetID, currentKind)) }
+        for w in windows { UserDefaults.standard.removeObject(forKey: Layouts.posKey(w.widgetID, currentKind, profile)) }
         applyLayout(currentKind, animate: true)
     }
 
@@ -290,12 +309,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// Widget aktif menurut config.json `widgets.enabled` (herdr hanya bila backend = herdr).
     private func isWidgetOff(_ windowID: String) -> Bool { !AppConfig.shared.value.isEnabled(WidgetID.configID(windowID)) }
 
-    /// Buat jendela untuk widget yang baru diaktifkan, tutup (dan hentikan polling) yang dimatikan.
+    /// Buat jendela untuk widget yang baru diaktifkan, tutup (dan hentikan polling) yang dimatikan. Profil baru
+    /// (config.json `profile.name`): set widget, layout dan layanan PM/agent/PR ikut berganti.
     private func applyWidgetConfig() {
         let cfg = AppConfig.shared.value
-        let enabled = WidgetID.all.filter(cfg.isEnabled)
-        guard enabled != appliedWidgets else { return }
+        let enabled = cfg.profile.available.filter(cfg.isEnabled)
+        let profileChanged = cfg.profile != appliedProfile
+        guard enabled != appliedWidgets || profileChanged else { return }
         appliedWidgets = enabled
+        var relayout = false
+        if profileChanged {
+            let first = appliedProfile == nil
+            appliedProfile = cfg.profile
+            ProfileState.shared.kind = cfg.profile
+            applyProfileServices(cfg.profile)
+            if !first { AuditDetail.shared.close() }
+            relayout = !first
+            DebugLog.write("profil: \(cfg.profile.rawValue)")
+        }
         for id in Layouts.ids {
             let on = cfg.isEnabled(WidgetID.configID(id))
             let existing = windows.first { $0.widgetID == id }
@@ -307,11 +338,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 windows.removeAll { $0 === w }
                 if id == "emulator" { emulator?.stop(); emulator = nil }
                 if id == "herdr" { herdr?.stop(); herdr = nil }
+                if id == "links" { links?.stop(); links = nil }
+                if id == "kpi" { kpi?.stop(); kpi = nil }
+                if id == "palette" { palettes?.stop(); palettes = nil }
+                if id == "moodboard" { moodboard?.stop(); moodboard = nil }
             }
         }
+        if relayout { applyLayout(currentKind, animate: true) }   // jendela yang tetap ada pindah ke layout profil baru
         if cfg.isEnabled("pmDialog") { PMDialogWatcher.shared.start() } else { PMDialogWatcher.shared.stop() }
         DebugLog.write("widgets aktif: \(enabled)")
         rebuildMenu()
+    }
+
+    /// Layanan yang hanya ada di profil developer: store Prompt, popup pesan PM, pemindai agent, cek konflik PR.
+    /// Di profil lain semuanya dihentikan (tidak ada polling herdr / gh / pm-messages.json). Popup izin PM diatur
+    /// applyWidgetConfig lewat widget `pmDialog`, yang tidak tersedia di luar developer.
+    private func applyProfileServices(_ p: ProfileKind) {
+        if p.isDeveloper {
+            AuditDetail.shared.configure(audit: audit, prompt: prompt)
+            PMDialogWatcher.shared.prompt = prompt
+            PMMessagePopup.prompt = prompt
+            AgentAttentionWatcher.shared.start()
+            PRConflictWatcher.shared.start()
+            PMMessageStore.shared.start()
+        } else {
+            AuditDetail.shared.configure(audit: audit, prompt: nil)
+            AgentAttentionWatcher.shared.stop()
+            PRConflictWatcher.shared.stop()
+            PMMessageStore.shared.stop()
+        }
     }
 
     /// theme.name di config.json diubah dari luar (web UI / deskctl): ikuti tanpa mengganti wallpaper.
@@ -360,6 +415,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         rebuildMenu()
     }
 
+    @objc private func chooseProfile(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let k = ProfileKind(rawValue: raw) else { return }
+        AppConfig.shared.setProfile(k)
+        applyWidgetConfig()
+    }
+
     @objc private func chooseTheme(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let k = ThemeKind(rawValue: raw) else { return }
         ThemeManager.shared.apply(k, setWallpaper: true)
@@ -379,8 +440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         let widgetsItem = NSMenuItem(title: "Widget", action: nil, keyEquivalent: "")
         let wsub = NSMenu()
         let cfg = AppConfig.shared.value
-        for id in WidgetID.all {
-            let wi = item(WidgetID.titles[id] ?? id, #selector(toggleWidgetItem(_:)))
+        for id in cfg.profile.available {
+            let wi = item(WidgetID.title(id, cfg.profile), #selector(toggleWidgetItem(_:)))
             wi.representedObject = id
             wi.state = cfg.isEnabled(id) ? .on : .off
             if id == "herdr" && cfg.backend != .herdr {
@@ -392,6 +453,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         widgetsItem.submenu = wsub
         m.addItem(widgetsItem)
+        let profileItem = NSMenuItem(title: "Profil", action: nil, keyEquivalent: "")
+        let psub = NSMenu()
+        for k in ProfileKind.allCases {
+            let pi = item(k.menuTitle, #selector(chooseProfile(_:)))
+            pi.representedObject = k.rawValue
+            pi.state = k == cfg.profile ? .on : .off
+            psub.addItem(pi)
+        }
+        profileItem.submenu = psub
+        m.addItem(profileItem)
         let themeItem = NSMenuItem(title: "Tema", action: nil, keyEquivalent: "")
         let sub = NSMenu()
         for k in ThemeKind.allCases {

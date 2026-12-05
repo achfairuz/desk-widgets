@@ -12,6 +12,9 @@ import Foundation
 // - status   : status agent lewat backend saat ini
 // - agents [file]: jenis dialog dari layar di file; tanpa file: pindai pane herdr yang blocked (hanya baca, state
 //              tidak ditulis)
+// - profiles : aturan profil (widget bawaan, widgets.byProfile, widget developer tidak ikut ke profil lain), layout
+//              per profil (lengkap, tidak tumpang-tindih), kunci posisi, parser data widget baru, dan tugas mode
+//              manual (tambah / ubah status / hapus) di folder sementara
 // - conflicts: PR yang dipantau dari audit.json (owner/repo) + uji aturan konflik (classify/merge) tanpa gh dan
 //              tanpa menulis state; `conflicts check`: cek sungguhan lewat gh (menulis pr-conflicts.json di folder data)
 enum SelfTest {
@@ -34,7 +37,9 @@ enum SelfTest {
             print("data      : \(AppPaths.support.path)")
             print("legacy    : \(c.legacy)")
             print("backend   : \(c.backend.rawValue)  target=\(c.target.isEmpty ? "(kosong)" : c.target)  label=\(Backends.current(c).label)")
-            print("widgets   : \(WidgetID.all.filter(c.isEnabled).joined(separator: ","))")
+            print("profil    : \(c.profile.rawValue) (\(c.profile.title))")
+            print("widgets   : \(c.profile.available.filter(c.isEnabled).joined(separator: ","))")
+            if let d = c.moodboardDir { print("moodboard : \(d)") }
             print("prefix    : \(PromptStore.prefix(item: "7")) | \(PromptStore.prefix(item: nil))")
             print("templates : \(c.templates.map { "\($0.label)=\($0.text)" }.joined(separator: " | "))")
             print("calendar  : \(c.calendarName)")
@@ -44,6 +49,8 @@ enum SelfTest {
             print("default   : \(c.defaultRepo)")
             for r in c.repos { print("repo      : \(r.owner)/\(r.name) label=\(r.label)") }
             print("message   : \(PromptStore.message(item: "7", text: "halo\nbaris 2", images: ["/tmp/a b.png"]).debugDescription)")
+        case "profiles":
+            return profiles()
         case "conflicts":
             for t in PRConflicts.targets() { print("target #\(t.item) \(t.pr) -> \(t.owner)/\(t.repo)#\(t.number)") }
             var fails = 0
@@ -149,5 +156,103 @@ enum SelfTest {
             print("selftest tidak dikenal: \(cmd)"); return 2
         }
         return 0
+    }
+
+    /// `--selftest profiles`: semua aturan profil tanpa UI; file uji ditulis ke folder sementara, bukan folder data.
+    @MainActor
+    static func profiles() -> Int32 {
+        var fails = 0
+        func expect(_ ok: Bool, _ what: String) { print((ok ? "ok   " : "GAGAL ") + what); if !ok { fails += 1 } }
+        let d = UserDefaults(suiteName: "deskwidgets.selftest.\(ProcessInfo.processInfo.processIdentifier)")!
+        func cfg(_ o: [String: Any]) -> ConfigValue { AppConfig.parse(o, defaults: d) }
+        func on(_ c: ConfigValue) -> [String] { c.profile.available.filter(c.isEnabled) }
+
+        // Profil dari config
+        let devList = ["audit", "timer", "prompt", "emulator"]
+        let base: [String: Any] = ["version": 2, "terminal": ["backend": "tmux"], "widgets": ["enabled": devList]]
+        expect(cfg(base).profile == .developer, "tanpa profile.name -> developer")
+        expect(on(cfg(base)) == devList, "developer memakai widgets.enabled lama")
+        var m = base; m["profile"] = ["name": "marketing"]
+        expect(cfg(m).profile == .marketing && on(cfg(m)) == ProfileKind.marketing.defaultWidgets, "marketing -> widget bawaan marketing")
+        expect(!cfg(m).isEnabled("prompt") && !cfg(m).isEnabled("pmDialog") && !cfg(m).isEnabled("herdr") && !cfg(m).isEnabled("emulator"),
+               "marketing: tanpa prompt / pmDialog / herdr / emulator")
+        m["widgets"] = ["enabled": devList, "byProfile": ["marketing": ["kpi", "tautan", "prompt", "audit"]]]
+        expect(on(cfg(m)) == ["audit", "links", "kpi"], "widgets.byProfile.marketing dihormati; prompt tetap tidak ikut")
+        var back = m; back["profile"] = ["name": "developer"]
+        expect(on(cfg(back)) == devList, "kembali ke developer -> widgets.enabled tidak berubah")
+        var ds = base; ds["profile"] = ["name": "Desain"]
+        expect(cfg(ds).profile == .design && on(cfg(ds)) == ProfileKind.design.defaultWidgets, "\"Desain\" -> design + widget bawaan")
+        var bad = base; bad["profile"] = ["name": "akuntan"]
+        expect(cfg(bad).profile == .developer, "profil tak dikenal -> developer")
+        expect(WidgetID.title("audit", .marketing) == "Tugas" && WidgetID.title("audit", .developer) == "Audit", "judul netral \"Tugas\"")
+
+        // Layout: setiap widget yang tersedia punya tempat, tidak tumpang-tindih, muat di 1470x900
+        for p in ProfileKind.allCases {
+            for k in [ThemeKind.pastel, .comic] {
+                let table = Layouts.table(k, p)
+                let ids = p.available.map(WidgetID.windowID).filter { $0 != "pmDialog" }
+                let missing = ids.filter { id in !table.contains { $0.id == id } }
+                expect(missing.isEmpty, "layout \(p.rawValue)/\(k.rawValue): lengkap \(missing)")
+                guard !p.isDeveloper else { continue }
+                let rects = table.map { ($0.id, NSRect(x: $0.defaultTopLeft.x, y: $0.defaultTopLeft.y, width: $0.cardSize.width, height: $0.cardSize.height)) }
+                var clash: [String] = []
+                for i in rects.indices { for j in rects.indices where j > i && rects[i].1.intersects(rects[j].1) { clash.append("\(rects[i].0)+\(rects[j].0)") } }
+                expect(clash.isEmpty, "layout \(p.rawValue)/\(k.rawValue): tidak tumpang-tindih \(clash)")
+                let far = rects.filter { $0.1.maxX > 1470 || $0.1.maxY > 900 }.map(\.0)
+                expect(far.isEmpty, "layout \(p.rawValue)/\(k.rawValue): muat di 1470x900 \(far)")
+            }
+        }
+        expect(Layouts.posKey("audit", .pastel, .developer) == "pos.audit" && Layouts.posKey("audit", .comic, .developer) == "pos.comic.audit",
+               "kunci posisi developer tidak berubah")
+        expect(Layouts.posKey("kpi", .anime, .marketing) == "pos.marketing.kpi" && Layouts.posKey("kpi", .comic, .design) == "pos.design.comic.kpi",
+               "kunci posisi per profil + tema")
+
+        // Data widget baru
+        let links = QuickLink.parse(["links": [["id": 3, "title": "Ads", "url": "ads.google.com"], ["url": "~/Dokumen/brief.pdf"],
+                                               ["title": "kosong", "url": ""], ["id": "9", "url": "mailto:a@b.co"]]])
+        expect(links.count == 3 && links[0].id == "3" && links[0].target?.absoluteString == "https://ads.google.com", "links: tanpa skema -> https")
+        expect(links[1].kind == .file && links[1].target?.isFileURL == true && links[1].title == "~/Dokumen/brief.pdf", "links: path -> file")
+        expect(links[2].kind == .other && links[2].target?.scheme == "mailto", "links: skema lain dipertahankan")
+        expect(QuickLink(id: "1", title: "", url: "localhost:3000").target?.absoluteString == "https://localhost:3000", "links: host:port")
+        let kpis = KPIItem.parse(["items": [["id": "1", "label": "Leads", "target": 1000, "current": 640, "unit": "leads"],
+                                            ["label": "CTR", "target": "2,5", "current": "3"], ["target": 5]]])
+        expect(kpis.count == 2 && kpis[0].percentText == "64%" && !kpis[0].done && kpis[1].done && kpis[1].id == "2", "kpi: persen + tercapai")
+        let nums: [(String, Double?)] = [("1.000", 1000), ("1.000,5", 1000.5), ("1,5", 1.5), ("1.5", 1.5), ("1.250.000", 1_250_000),
+                                         ("12rb", 12000), ("1,2jt", 1_200_000), ("0.125", 0.125), ("abc", nil), ("", nil)]
+        expect(nums.allSatisfy { KPIItem.parseNumber($0.0) == $0.1 }, "kpi: angka gaya Indonesia \(nums.filter { KPIItem.parseNumber($0.0) != $0.1 }.map(\.0))")
+        expect(HexColor.normalize("#abc") == "#AABBCC" && HexColor.normalize("ff8fb8") == "#FF8FB8" && HexColor.normalize("#12345") == nil
+               && HexColor.normalize("zzzzzz") == nil, "palet: normalisasi hex")
+        let pals = ColorPalette.parse(["palettes": [["id": "1", "name": "Brand", "colors": ["#ff8fb8", "bukan", "5B4A6B"]], ["colors": []]]])
+        expect(pals.count == 2 && pals[0].colors == ["#FF8FB8", "#5B4A6B"] && pals[1].name == "Palet 2", "palet: parse")
+
+        // Tugas mode manual + file JSON atomik, di folder sementara
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("deskwidgets-selftest-\(UUID().uuidString)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let audit = tmp.appendingPathComponent("audit.json")
+        func items() -> [[String: Any]] { DataFile.read(audit)?["items"] as? [[String: Any]] ?? [] }
+        expect(ManualTasks.add(url: audit, task: "  Brief kampanye  ", priority: "Tinggi") == "1" && ManualTasks.add(url: audit, task: "Banner") == "2"
+               && ManualTasks.add(url: audit, task: "   ") == nil, "tugas manual: tambah (audit.json dibuat, id berurut, kosong ditolak)")
+        expect(DataFile.read(audit)?["title"] as? String == "Tugas" && items().first?["task"] as? String == "Brief kampanye"
+               && items().first?["status"] as? String == "belum" && CalendarBridge.parseDate(items().first?["createdAt"]) != nil,
+               "tugas manual: field seperti deskctl audit add")
+        expect(ManualTasks.setStatus(url: audit, id: "1", status: "berjalan") && items()[0]["startedAt"] != nil
+               && (items()[0]["history"] as? [[String: Any]])?.last?["kind"] as? String == "mulai", "tugas manual: berjalan -> startedAt + history mulai")
+        expect(ManualTasks.setStatus(url: audit, id: "1", status: "selesai") && items()[0]["finishedAt"] != nil, "tugas manual: selesai -> finishedAt")
+        expect(ManualTasks.setStatus(url: audit, id: "1", status: "belum") && items()[0]["startedAt"] == nil && items()[0]["finishedAt"] == nil
+               && (items()[0]["history"] as? [[String: Any]])?.count == 3, "tugas manual: belum -> waktu dihapus, history tetap")
+        expect(!ManualTasks.setStatus(url: audit, id: "1", status: "review") && !ManualTasks.setStatus(url: audit, id: "77", status: "selesai"),
+               "tugas manual: status / id tak dikenal ditolak")
+        expect(ManualTasks.next("belum") == "berjalan" && ManualTasks.next("berjalan") == "selesai" && ManualTasks.next("selesai") == "belum"
+               && ManualTasks.next("hold") == "berjalan", "tugas manual: urutan klik status")
+        expect(ManualTasks.remove(url: audit, id: "1") && items().count == 1 && items()[0]["id"] as? String == "2"
+               && ManualTasks.add(url: audit, task: "Baru") == "3", "tugas manual: hapus, id tidak dipakai ulang")
+        try? "{rusak".write(to: audit, atomically: true, encoding: .utf8)
+        expect(ManualTasks.add(url: audit, task: "x") == nil && (try? String(contentsOf: audit, encoding: .utf8)) == "{rusak",
+               "file rusak tidak ditimpa")
+        let leftovers = ((try? FileManager.default.contentsOfDirectory(atPath: tmp.path)) ?? []).filter { $0 != "audit.json" && $0 != ".deskctl.lock" }
+        expect(leftovers.isEmpty, "tulis atomik: tidak ada file sementara tertinggal \(leftovers)")
+        print(fails == 0 ? "profiles: semua lulus" : "profiles: \(fails) GAGAL")
+        return fails == 0 ? 0 : 1
     }
 }

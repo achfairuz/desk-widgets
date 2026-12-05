@@ -300,8 +300,16 @@ final class AgentAttentionWatcher: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in self?.poll() }
     }
 
+    /// Berhenti memindai dan tutup panel (profil tanpa agent).
+    func stop() {
+        guard timer != nil else { return }
+        timer?.invalidate(); timer = nil
+        interval = 0
+        update([])
+    }
+
     func poll() {
-        guard !inFlight else { return }
+        guard timer != nil, !inFlight else { return }
         let s = AgentAttention.settings()
         if s.interval != interval { start() }
         guard s.enabled else { update([]); return }

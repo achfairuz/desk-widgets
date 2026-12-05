@@ -322,7 +322,16 @@ final class PRConflictWatcher: ObservableObject {
         }
     }
 
+    /// Berhenti mengecek (profil tanpa PR); badge yang ada dikosongkan.
+    func stop() {
+        guard timer != nil else { return }
+        timer?.invalidate(); timer = nil
+        if !byItem.isEmpty { byItem = [:] }
+        lastMod = nil
+    }
+
     private func tick() {
+        guard timer != nil else { return }
         reload()
         guard !inFlight else { return }
         let s = PRConflicts.settings()

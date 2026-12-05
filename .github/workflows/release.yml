@@ -144,6 +144,7 @@ jobs:
       - name: Self-test (headless)
         run: |
           DESKWIDGETS_HOME="$(mktemp -d)" build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config
+          DESKWIDGETS_HOME="$(mktemp -d)" build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest profiles
           build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest pr "app#12 https://github.com/o/r/pull/3"
       - name: Package
         run: ditto -c -k --sequesterRsrc --keepParent build/DeskWidgets.app DeskWidgets-macOS.zip

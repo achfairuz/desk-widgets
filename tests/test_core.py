@@ -166,6 +166,101 @@ class CLITest(DataDirTest):
         self.assertEqual(rc, 1)
         self.assertIn("deskctl: tugas id '77' tidak ada di audit.json", err)
 
+    def test_profiles(self):
+        self.init_audit()
+        c = core.load_config()
+        self.assertEqual(core.profile_name(c), "developer")
+        self.assertEqual(core.profile_widgets(c), core.eff(c)["widgets"])
+        rc, out, err = self.run_cli("config", "set", "profile.name", "Marketing")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("profil  : marketing", out)
+        self.assertIn("widgets : audit calendar schedule timer notes links kpi", out)
+        rc, out, err = self.run_cli("config", "disable-widget", "kalender", "jadwal")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli("config", "enable-widget", "palet")
+        self.assertIn("widgets : audit timer notes links kpi palette", out)
+        c = self.read_json("config.json")
+        self.assertEqual(c["profile"], {"name": "marketing"})
+        self.assertEqual(c["widgets"]["byProfile"], {"marketing": ["audit", "timer", "notes", "links", "kpi", "palette"]})
+        self.assertNotIn("enabled", c["widgets"])      # the developer list is not touched
+        # PM/AI widgets cannot be switched on outside the developer profile
+        rc, out, err = self.run_cli("config", "enable-widget", "prompt")
+        self.assertEqual(rc, 1)
+        self.assertIn("widget tidak dikenal di profil marketing: prompt", err)
+        rc, out, err = self.run_cli("config", "set", "profile.name", "akuntan")
+        self.assertEqual(rc, 1)
+        self.assertIn("profil tidak dikenal: akuntan", err)
+        # design has its own defaults; developer comes back unchanged
+        rc, out, err = self.run_cli("config", "set", "profile.name", "desain")
+        self.assertIn("widgets : audit timer notes palette moodboard", out)
+        rc, out, err = self.run_cli("config", "set", "profile.name", "developer")
+        self.assertIn("widgets : audit calendar schedule timer notes prompt pmDialog", out)
+        rc, out, err = self.run_cli("config", "disable-widget", "notes")
+        self.assertEqual(self.read_json("config.json")["widgets"]["enabled"],
+                         ["audit", "calendar", "schedule", "timer", "prompt", "pmDialog", "herdr"])
+        self.assertEqual(self.read_json("config.json")["widgets"]["byProfile"]["marketing"][-1], "palette")
+        # the audit commands keep working in every profile
+        self.run_cli("config", "set", "profile.name", "design")
+        rc, out, err = self.run_cli("audit", "add", "Brand", "Logo baru", "Sedang", "30")
+        self.assertEqual(rc, 0, err)
+
+    def test_links_kpi_palette_cli(self):
+        rc, out, err = self.run_cli("links")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("belum ada tautan", out)
+        rc, out, err = self.run_cli("links", "add", "Meta Ads ✓", "business.facebook.com")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("tautan #1 ditambahkan: Meta Ads ✓ -> business.facebook.com", out)
+        self.run_cli("links", "add", "", "/Applications/Figma.app")
+        self.assertEqual(self.read_json("links.json"), {"links": [
+            {"id": "1", "title": "Meta Ads ✓", "url": "business.facebook.com"},
+            {"id": "2", "title": "/Applications/Figma.app", "url": "/Applications/Figma.app"}]})
+        rc, out, err = self.run_cli("links", "remove", "meta ads ✓")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli("links", "add", "Brief", "~/brief.pdf")
+        self.assertIn("tautan #3", out)                 # ids are not reused
+        rc, out, err = self.run_cli("links", "remove", "nope")
+        self.assertEqual(rc, 1)
+        rc, out, err = self.run_cli("links", "add", "only-title")
+        self.assertEqual(rc, 2)
+
+        rc, out, err = self.run_cli("kpi", "add", "Leads", "1000", "640", "leads")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("640 / 1000 leads  64%", out)
+        rc, out, err = self.run_cli("kpi", "set", "leads", "+10")
+        self.assertIn("650 / 1000 leads  65%", out)
+        rc, out, err = self.run_cli("kpi", "target", "1", "2.5")
+        self.assertEqual(self.read_json("kpi.json")["items"], [
+            {"id": "1", "label": "Leads", "target": 2.5, "current": 650, "unit": "leads"}])
+        rc, out, err = self.run_cli("kpi", "add", "CTR", "abc")
+        self.assertEqual(rc, 1)
+        self.assertIn("target harus angka", err)
+        rc, out, err = self.run_cli("kpi", "remove", "Leads")
+        self.assertEqual(self.read_json("kpi.json")["items"], [])
+
+        rc, out, err = self.run_cli("palette", "new", "Brand", "#ff8fb8", "5b4")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("palet #1 dibuat: Brand #FF8FB8 #55BB44", out)
+        rc, out, err = self.run_cli("palette", "add", "brand", "#111111", "FF8FB8")
+        self.assertEqual(self.read_json("palette.json")["palettes"][0]["colors"], ["#FF8FB8", "#55BB44", "#111111"])
+        rc, out, err = self.run_cli("palette", "add", "1", "zz")
+        self.assertEqual(rc, 1)
+        self.assertIn("warna harus hex", err)
+        rc, out, err = self.run_cli("palette", "new", "brand")
+        self.assertEqual(rc, 1)
+        rc, out, err = self.run_cli("palette", "remove", "Brand", "#5b4")
+        self.assertEqual(self.read_json("palette.json")["palettes"][0]["colors"], ["#FF8FB8", "#111111"])
+        rc, out, err = self.run_cli("palette", "remove", "1")
+        self.assertEqual(self.read_json("palette.json")["palettes"], [])
+        # hand-written files without ids are numbered like the app does
+        self.write_json("kpi.json", {"items": [{"label": "A", "target": 4, "current": 1}, "junk"]})
+        rc, out, err = self.run_cli("kpi", "set", "1", "4")
+        self.assertIn("4 / 4  100%", out)
+        self.write_json("palette.json", ["not", "an", "object"])
+        rc, out, err = self.run_cli("palette")
+        self.assertEqual(rc, 1)
+        self.assertIn("palette.json tidak valid", err)
+
     def item(self, iid):
         return [i for i in self.read_json("audit.json")["items"] if i["id"] == iid][0]
 

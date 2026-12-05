@@ -8,7 +8,8 @@
 #   Windows %APPDATA%\DeskWidgets
 # Files: audit.json, timer-command.json (+ timer-state.json), notes/<YYYY-MM-DD>.txt, calendar-queue/,
 # calendar-results/, schedule.json, config.json, pm-messages.json, prompt-history.json, prompt-images/,
-# pm-hook-event.json. The macOS app and the web UI read and write the same files.
+# pm-hook-event.json, links.json, kpi.json, palette.json (widgets of the Marketing / Design profiles of the macOS app).
+# The macOS app and the web UI read and write the same files.
 #
 # Works with Python 3.9+ and the standard library only. On Windows run `python deskctl …` or `deskctl.cmd …`.
 import os
