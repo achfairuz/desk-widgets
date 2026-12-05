@@ -103,6 +103,10 @@ deskctl kpi add "Leads" 1000 640 leads             # label, target, achieved, un
 deskctl kpi set Leads +25                          # or an absolute number; `kpi target Leads 1200`
 deskctl palette new "Brand" "#FF8FB8" 5B4A6B       # then: palette add Brand "#FFE38A"
 deskctl config set moodboard.dir ~/Pictures/moodboard
+deskctl tools                                      # profile tool widget (devtools / channels / designtools), Figma, content plan
+deskctl tools figma add figma.com/design/abc/Landing  # design-tools.json; figma.com links only
+deskctl content add besok "Reels promo" Instagram  # content-plan.json; status ide | draft | terjadwal | tayang
+deskctl config disable-widget kanal                # tool widgets are on by default; off via widgets.disabled
 ```
 
 `DeskWidgets --selftest profiles` checks the profile rules headlessly, and

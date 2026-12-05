@@ -102,6 +102,7 @@ final class TimerStore: ObservableObject {
 struct TimerWidget: View {
     @Environment(\.palette) private var p
     @ObservedObject var store: TimerStore
+    @Environment(\.profile) var profile
 
     var timeText: String {
         let s = Int(store.remaining.rounded(.up))
@@ -132,7 +133,7 @@ struct TimerWidget: View {
                             .foregroundStyle(p.ink)
                             .contentTransition(.numericText(countsDown: true))
                             .animation(Motion.anim(Motion.value), value: timeText)
-                        Text(store.finished ? "selesai! 🎉" : (store.running ? "fokus ✦" : "siap?"))
+                        Text(store.finished ? "selesai! 🎉" : (store.running ? profile.timerFocusWord : "siap?"))
                             .font(Theme.font(11, .semibold))
                             .foregroundStyle(p.accent)
                             .contentTransition(.opacity)
@@ -153,7 +154,7 @@ struct TimerWidget: View {
                 }
 
                 HStack(spacing: 6) {
-                    ForEach([5, 15, 25], id: \.self) { m in
+                    ForEach(profile.timerPresets, id: \.self) { m in
                         Button("\(m) mnt") { store.setMinutes(m) }
                             .buttonStyle(PillButtonStyle(fill: p.chipFill,
                                                          selected: store.minutesSetting == m && store.totalSeconds >= 60))

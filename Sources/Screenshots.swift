@@ -15,6 +15,10 @@ import AppKit
 // dipakai karena tidak menggambar NSViewRepresentable / List. Pakai bersama DESKWIDGETS_HOME=<folder data contoh>: semua data dibaca dari
 // sana. Tidak menulis config.json, tidak mengubah tema/UserDefaults, tidak memakai wallpaper (latar = gradien).
 // Widget Kalender/Jadwal tidak ikut karena membaca Kalender macOS (izin).
+// Widget alat profil ikut di halamannya: Alat Dev (PR dari cache dev-prs.json, tanpa gh), Alat Desain (app terpasang +
+// file terbaru lewat Spotlight di folder rumah, tautan dari design-tools.json), Kanal Marketing (content-plan.json).
+// `--sizes`: juga lembar ukuran per profil + tema ke <folder>/macos-<profil>-<tema>-sizes.png: Tugas di lebar 360,
+// 460 dan 600, lalu setiap widget profil itu (kecuali Jadwal / herdr / emulator / Prompt) sempit dan lebar.
 enum ScreenshotRenderer {
     static func runIfRequested() {
         let args = CommandLine.arguments
@@ -38,21 +42,25 @@ enum ScreenshotRenderer {
             }
         }
         let code = MainActor.assumeIsolated {
-            render(to: dir, details: details, agents: args.contains("--agents"), profiles: profiles)
+            render(to: dir, details: details, agents: args.contains("--agents"), profiles: profiles, sizes: args.contains("--sizes"))
         }
         exit(code)
     }
 
     @MainActor
     static func render(to dir: URL, details: [String] = [], agents: Bool = false,
-                       profiles: [ProfileKind] = [.developer]) -> Int32 {
+                       profiles: [ProfileKind] = [.developer], sizes: Bool = false) -> Int32 {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let audit = AuditStore()
         let timer = TimerStore()
         let notes = NotesStore()
         let prompt = PromptStore()
+        let designTools = DesignToolsStore(watch: false, live: false)
+        designTools.loadRecentNow()
         let extra = ScreenshotPage.Extra(links: LinksStore(watch: false), kpi: KPIStore(watch: false),
-                                         palettes: PaletteStore(watch: false), moodboard: MoodboardStore(watch: false))
+                                         palettes: PaletteStore(watch: false), moodboard: MoodboardStore(watch: false),
+                                         devTools: DevToolsStore(watch: false, live: false), designTools: designTools,
+                                         channels: ChannelsStore(watch: false))
         NSApplication.shared.setActivationPolicy(.prohibited)
         var failed = false
         var jobs: [(ThemeKind, String, AnyView)] = []
@@ -67,6 +75,13 @@ enum ScreenshotRenderer {
             for kind in ThemeKind.allCases {
                 let name = profile.isDeveloper ? "macos-\(kind.rawValue)-island.png" : "macos-\(profile.rawValue)-\(kind.rawValue)-island.png"
                 jobs.append((kind, name, AnyView(IslandShowcase(kind: kind, profile: profile, timer: islandTimer, audit: audit))))
+            }
+        }
+        for profile in profiles where sizes {
+            for kind in ThemeKind.allCases {
+                jobs.append((kind, "macos-\(profile.rawValue)-\(kind.rawValue)-sizes.png",
+                             AnyView(SizeSheet(kind: kind, profile: profile, audit: audit, timer: timer, notes: notes, extra: extra)
+                                .environment(\.palette, kind.palette).environment(\.profile, profile))))
             }
         }
         for profile in profiles where !profile.isDeveloper {
@@ -90,7 +105,7 @@ enum ScreenshotRenderer {
                                 .environment(\.palette, kind.palette))))
             }
             jobs.append((kind, "macos-\(kind.rawValue).png",
-                         AnyView(ScreenshotPage(kind: kind, audit: audit, timer: timer, notes: notes, prompt: prompt)
+                         AnyView(ScreenshotPage(kind: kind, audit: audit, timer: timer, notes: notes, prompt: prompt, extra: extra)
                             .environment(\.palette, kind.palette))))
             for id in details {
                 jobs.append((kind, "macos-\(kind.rawValue)-detail-\(id).png",
@@ -151,6 +166,9 @@ struct ScreenshotPage: View {
         let kpi: KPIStore
         let palettes: PaletteStore
         let moodboard: MoodboardStore
+        let devTools: DevToolsStore
+        let designTools: DesignToolsStore
+        let channels: ChannelsStore
     }
 
     private func sized<V: View>(_ id: String, _ v: V) -> some View {
@@ -170,18 +188,25 @@ struct ScreenshotPage: View {
                     sized("audit", AuditWidget(store: audit))
                     sized("kpi", KPIWidget(store: e.kpi))
                 }
-                sized("links", LinksWidget(store: e.links))
+                VStack(spacing: 2) {
+                    sized("channels", ChannelsWidget(store: e.channels))
+                    sized("links", LinksWidget(store: e.links))
+                }
             case (.design, let e?):
                 VStack(spacing: 2) {
                     sized("audit", AuditWidget(store: audit))
                     sized("palette", PaletteWidget(store: e.palettes))
                 }
-                sized("moodboard", MoodboardWidget(store: e.moodboard))
+                VStack(spacing: 2) {
+                    sized("designtools", DesignToolsWidget(store: e.designTools, palettes: e.palettes))
+                    sized("moodboard", MoodboardWidget(store: e.moodboard))
+                }
             default:
                 VStack(spacing: 2) {
                     sized("audit", AuditWidget(store: audit))
                     sized("prompt", PromptWidget(store: prompt, audit: audit))
                 }
+                if let e = extra { sized("devtools", DevToolsWidget(store: e.devTools)) }
             }
         }
         .padding(20)
@@ -302,5 +327,70 @@ struct IslandShowcase: View {
             Text(notch ? "dengan notch" : "tanpa notch").font(.system(size: 9.5, weight: .semibold, design: .rounded))
                 .foregroundStyle(kind == .anime ? .white.opacity(0.6) : Theme.inkSoft).padding(6)
         }
+    }
+}
+
+// MARK: - Lembar ukuran (`--sizes`)
+
+/// Widget Tugas di beberapa lebar, lalu setiap widget profil sempit dan lebar, untuk memeriksa tata letak fleksibel.
+struct SizeSheet: View {
+    let kind: ThemeKind
+    let profile: ProfileKind
+    let audit: AuditStore
+    let timer: TimerStore
+    let notes: NotesStore
+    let extra: ScreenshotPage.Extra
+
+    static let auditWidths: [CGFloat] = [360, 460, 600]
+
+    private func card<V: View>(_ v: V, _ w: CGFloat, _ h: CGFloat, _ label: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label).font(.system(size: 11, weight: .bold, design: .rounded))
+                .foregroundStyle(kind == .anime ? .white.opacity(0.85) : Theme.inkSoft).padding(.leading, Theme.shadowPad)
+            v.frame(width: w + Theme.shadowPad * 2, height: h + Theme.shadowPad * 2)
+        }
+    }
+
+    @ViewBuilder private func widget(_ id: String) -> some View {
+        switch id {
+        case "calendar": CalendarWidget(audit: audit)
+        case "timer": TimerWidget(store: timer)
+        case "notes": NotesWidget(store: notes)
+        case "links": LinksWidget(store: extra.links)
+        case "kpi": KPIWidget(store: extra.kpi)
+        case "palette": PaletteWidget(store: extra.palettes)
+        case "moodboard": MoodboardWidget(store: extra.moodboard)
+        case "devtools": DevToolsWidget(store: extra.devTools)
+        case "designtools": DesignToolsWidget(store: extra.designTools, palettes: extra.palettes)
+        case "channels": ChannelsWidget(store: extra.channels)
+        default: EmptyView()
+        }
+    }
+
+    /// Widget yang dicek: semua di profil ini kecuali Tugas (baris sendiri) dan yang butuh izin / proses luar.
+    var others: [String] {
+        profile.available.map(WidgetID.windowID).filter { !["audit", "timeline", "prompt", "pmDialog", "herdr", "emulator"].contains($0) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Ukuran fleksibel · \(kind.menuTitle) · \(profile.title)").font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(kind == .anime ? .white : Theme.ink)
+            HStack(alignment: .top, spacing: 2) {
+                ForEach(Self.auditWidths, id: \.self) { w in card(AuditWidget(store: audit), w, 560, "Tugas \(Int(w))") }
+            }
+            // Setiap widget: minimum (220 × tinggi bawaan) dan lebar (1,6 × bawaan).
+            ForEach(Array(stride(from: 0, to: others.count, by: 3)), id: \.self) { i in
+                HStack(alignment: .top, spacing: 2) {
+                    ForEach(others[i..<min(i + 3, others.count)], id: \.self) { id in
+                        let d = Layouts.spec(id, kind, profile).cardSize
+                        card(widget(id), Layouts.minCard.width, max(d.height, 220), "\(WidgetID.title(id, profile)) \(Int(Layouts.minCard.width))")
+                        card(widget(id), (d.width * 1.6).rounded(), max(d.height, 220), "\(Int((d.width * 1.6).rounded()))")
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .background(ScreenshotPage.backdrop(kind))
     }
 }

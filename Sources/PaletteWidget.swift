@@ -232,21 +232,26 @@ struct PaletteWidget: View {
     }
 
     private var addBar: some View {
-        HStack(spacing: 5) {
-            ColorPicker("", selection: $picked, supportsOpacity: false)
-                .labelsHidden()
-                .frame(width: 40, height: 22)
-                .help("Pilih warna dengan color picker sistem")
-                .onChange(of: picked) { _, c in hexText = HexColor.hex(c); invalid = false }
-            KitField(placeholder: "#RRGGBB", text: $hexText, mono: true, onSubmit: addColor)
-                .frame(width: 88)
-                .overlay(alignment: .trailing) {
-                    if invalid { Text("?").font(p.label(11)).foregroundStyle(p.isComic ? Comic.red : p.accent).padding(.trailing, 6) }
-                }
-            KitButton(title: "+ Warna", primary: true,
-                      help: active.map { "Tambah ke palet \($0.name)" } ?? "Tambah warna (palet dibuat otomatis)", action: addColor)
-            Spacer(minLength: 0)
-            KitButton(title: "+ Palet", help: "Buat palet baru") { activeID = store.addPalette() }
+        let picker = ColorPicker("", selection: $picked, supportsOpacity: false)
+            .labelsHidden()
+            .frame(width: 40, height: 22)
+            .help("Pilih warna dengan color picker sistem")
+            .onChange(of: picked) { _, c in hexText = HexColor.hex(c); invalid = false }
+        let field = KitField(placeholder: "#RRGGBB", text: $hexText, mono: true, onSubmit: addColor)
+            .frame(width: 88)
+            .overlay(alignment: .trailing) {
+                if invalid { Text("?").font(p.label(11)).foregroundStyle(p.isComic ? Comic.red : p.accent).padding(.trailing, 6) }
+            }
+        let addC = KitButton(title: "+ Warna", primary: true,
+                             help: active.map { "Tambah ke palet \($0.name)" } ?? "Tambah warna (palet dibuat otomatis)", action: addColor)
+        let addP = KitButton(title: "+ Palet", help: "Buat palet baru") { activeID = store.addPalette() }
+        // Kartu sempit: tombol pindah ke baris kedua (bukan dipecah).
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 5) { picker; field; addC; Spacer(minLength: 0); addP }
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 5) { picker; field; Spacer(minLength: 0) }
+                HStack(spacing: 5) { addC; Spacer(minLength: 0); addP }
+            }
         }
     }
 

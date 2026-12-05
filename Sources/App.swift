@@ -65,7 +65,7 @@ struct WidgetSpec {
 
 enum Layouts {
     static let ids = ["calendar", "timer", "timeline", "herdr", "notes", "audit", "emulator", "prompt",
-                      "links", "kpi", "palette", "moodboard"]
+                      "links", "kpi", "palette", "moodboard", "devtools", "designtools", "channels"]
 
     // Pastel & Anime: Kalender + Timer di atas, Jadwal | herdr + Catatan di bawah (tidak berubah).
     static let classic: [WidgetSpec] = [
@@ -124,6 +124,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var kpi: KPIStore?
     private var palettes: PaletteStore?
     private var moodboard: MoodboardStore?
+    /// Widget alat per profil (ProfileTools.swift).
+    private var devTools: DevToolsStore?
+    private var designTools: DesignToolsStore?
+    private var channels: ChannelsStore?
     private var configTimer: Timer?
     private var appliedWidgets: [String] = []
     /// Profil yang sedang diterapkan (nil = belum ada; lihat applyWidgetConfig).
@@ -209,14 +213,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
     private var currentKind: ThemeKind { ThemeManager.shared.kind }
 
-    private func windowSize(_ spec: WidgetSpec) -> NSSize {
+    /// Ukuran jendela: kartu (ukuran tersimpan per profil + tema, lihat FlexLayout.swift) + bayangan.
+    private func windowSize(_ spec: WidgetSpec, _ kind: ThemeKind) -> NSSize {
         let pad = Theme.shadowPad
-        return NSSize(width: spec.cardSize.width + pad * 2, height: spec.cardSize.height + pad * 2)
+        let card = Layouts.cardSize(spec, kind, profile)
+        return NSSize(width: card.width + pad * 2, height: card.height + pad * 2)
     }
 
     private func makeWindow(_ id: String) {
         let spec = Layouts.spec(id, currentKind, profile)
-        let size = windowSize(spec)
+        let size = windowSize(spec, currentKind)
         let w = WidgetWindow(id: id, size: size)
         let root: AnyView
         switch id {
@@ -243,15 +249,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case "moodboard":
             if moodboard == nil { moodboard = MoodboardStore() }
             root = AnyView(MoodboardWidget(store: moodboard!))
+        case "devtools":
+            if devTools == nil { devTools = DevToolsStore() }
+            root = AnyView(DevToolsWidget(store: devTools!))
+        case "designtools":
+            if designTools == nil { designTools = DesignToolsStore() }
+            if palettes == nil { palettes = PaletteStore() }
+            root = AnyView(DesignToolsWidget(store: designTools!, palettes: palettes!))
+        case "channels":
+            if channels == nil { channels = ChannelsStore() }
+            root = AnyView(ChannelsWidget(store: channels!))
         default: root = AnyView(NotesWidget(store: notes))
         }
-        let host = NSHostingView(rootView: ThemedRoot(content: ProfiledRoot(content: root.frame(maxWidth: .infinity, maxHeight: .infinity))))
+        let host = NSHostingView(rootView: ThemedRoot(content: ProfiledRoot(content: ResizableCard(content: root.frame(maxWidth: .infinity, maxHeight: .infinity)))))
         host.sizingOptions = []
         host.frame = NSRect(origin: .zero, size: size)
         host.autoresizingMask = [.width, .height]
         w.contentView = host
         w.appearance = NSAppearance(named: currentKind == .anime ? .darkAqua : .aqua)
-        w.setFrameOrigin(savedOrigin(spec, currentKind) ?? defaultOrigin(spec))
+        w.setFrameOrigin(savedOrigin(spec, currentKind) ?? defaultOrigin(spec, currentKind))
         NotificationCenter.default.addObserver(forName: NSWindow.didMoveNotification, object: w, queue: .main) { [weak self] n in
             MainActor.assumeIsolated {
                 guard let self, !self.programmaticMove, let win = n.object as? WidgetWindow else { return }
@@ -269,19 +285,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         defer { programmaticMove = false }
         for w in windows {
             let spec = Layouts.spec(w.widgetID, kind, profile)
-            let origin = savedOrigin(spec, kind) ?? defaultOrigin(spec)
-            let frame = NSRect(origin: origin, size: windowSize(spec))
+            let origin = savedOrigin(spec, kind) ?? defaultOrigin(spec, kind)
+            let frame = NSRect(origin: origin, size: windowSize(spec, kind))
             if w.frame != frame { w.setFrame(frame, display: true, animate: animate && !hidden) }
         }
         DebugLog.write("layout=\(kind.rawValue)")
     }
 
-    private func defaultOrigin(_ spec: WidgetSpec) -> NSPoint {
+    private func defaultOrigin(_ spec: WidgetSpec, _ kind: ThemeKind) -> NSPoint {
         let vf = (NSScreen.main ?? NSScreen.screens[0]).visibleFrame
         let pad = Theme.shadowPad
         let x = vf.minX + spec.defaultTopLeft.x - pad
         let topY = vf.maxY - spec.defaultTopLeft.y + pad
-        return NSPoint(x: x, y: topY - (spec.cardSize.height + pad * 2))
+        return NSPoint(x: x, y: topY - windowSize(spec, kind).height)
     }
 
     private func savedOrigin(_ spec: WidgetSpec, _ kind: ThemeKind) -> NSPoint? {
@@ -295,13 +311,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         programmaticMove = true
         defer { programmaticMove = false }
         for w in windows where !NSScreen.screens.contains(where: { $0.visibleFrame.intersects(w.frame) }) {
-            w.setFrameOrigin(defaultOrigin(Layouts.spec(w.widgetID, currentKind, profile)))
+            w.setFrameOrigin(defaultOrigin(Layouts.spec(w.widgetID, currentKind, profile), currentKind))
         }
     }
 
-    /// Reset posisi memakai default tema dan profil yang sedang aktif.
+    /// Reset posisi (dan ukuran kartu) memakai default tema dan profil yang sedang aktif.
     @objc private func resetPositions() {
-        for w in windows { UserDefaults.standard.removeObject(forKey: Layouts.posKey(w.widgetID, currentKind, profile)) }
+        for w in windows {
+            UserDefaults.standard.removeObject(forKey: Layouts.posKey(w.widgetID, currentKind, profile))
+            UserDefaults.standard.removeObject(forKey: Layouts.sizeKey(w.widgetID, currentKind, profile))
+        }
         applyLayout(currentKind, animate: true)
     }
 
@@ -353,6 +372,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 if id == "kpi" { kpi?.stop(); kpi = nil }
                 if id == "palette" { palettes?.stop(); palettes = nil }
                 if id == "moodboard" { moodboard?.stop(); moodboard = nil }
+                if id == "devtools" { devTools?.stop(); devTools = nil }
+                if id == "designtools" { designTools?.stop(); designTools = nil }
+                if id == "channels" { channels?.stop(); channels = nil }
             }
         }
         if relayout { applyLayout(currentKind, animate: true) }   // jendela yang tetap ada pindah ke layout profil baru
@@ -463,7 +485,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         title.isEnabled = false
         m.addItem(title)
         m.addItem(.separator())
-        m.addItem(item("Reset posisi", #selector(resetPositions)))
+        m.addItem(item("Reset posisi & ukuran", #selector(resetPositions)))
         let lock = item("Kunci posisi", #selector(toggleLock))
         lock.state = WidgetLock.isOn ? .on : .off
         m.addItem(lock)

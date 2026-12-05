@@ -106,13 +106,13 @@ enum ManualTasks {
 }
 
 extension AuditStore {
-    func manualAdd(task: String, priority: String, on day: Date? = nil) {
+    func manualAdd(task: String, priority: String, area: String = "", on day: Date? = nil) {
         // Tanggal depan yang sedang dipilih: tugas dibuat untuk hari itu (09.00) supaya tampil di sana.
         var created = Date()
         if let day, day > Calendar.current.startOfDay(for: created) {
             created = Calendar.current.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
         }
-        if ManualTasks.add(url: url, task: task, priority: priority, createdAt: created) != nil { reloadIfChanged(force: true) }
+        if ManualTasks.add(url: url, task: task, priority: priority, area: area, createdAt: created) != nil { reloadIfChanged(force: true) }
     }
 
     func manualSetStatus(_ id: String, _ status: String) {
@@ -128,10 +128,24 @@ extension AuditStore {
 // MARK: - Tampilan
 
 extension AuditWidget {
-    /// Judul netral di luar profil developer ("Audit UI" bawaan diganti "Tugas"; judul buatan pengguna dipakai).
+    /// Judul di luar profil developer: judul profil ("Tugas Desain", "Tugas Marketing") bila audit.json masih memakai
+    /// judul bawaan / judul audit developer ("Audit UI …"); judul buatan pengguna lainnya dipakai apa adanya.
     var displayTitle: String {
         guard manual else { return store.title }
-        return store.fileMissing || store.title == "Audit UI" ? "Tugas" : store.title
+        return store.fileMissing || store.title.hasPrefix("Audit UI") || store.title == "Tugas" ? profile.taskTitle : store.title
+    }
+
+    /// Kategori tugas baru: pilihan terakhir, atau kategori pertama profil.
+    var currentCategory: String {
+        let cats = profile.taskCategories
+        return cats.contains(newCategory) ? newCategory : (cats.first ?? "")
+    }
+
+    func cycleCategory() {
+        let cats = profile.taskCategories
+        guard !cats.isEmpty else { return }
+        let i = cats.firstIndex(of: currentCategory) ?? 0
+        newCategory = cats[(i + 1) % cats.count]
     }
 
     /// Tanggal lampau hanya dilihat (status di sana adalah status hari itu).
@@ -140,7 +154,7 @@ extension AuditWidget {
     private func submitNew() {
         let t = newTask.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return }
-        store.manualAdd(task: t, priority: newPrio, on: day.isToday ? nil : day.day)
+        store.manualAdd(task: t, priority: newPrio, area: currentCategory, on: day.isToday ? nil : day.day)
         newTask = ""
     }
 
@@ -173,19 +187,20 @@ extension AuditWidget {
         VStack(alignment: .leading, spacing: 8) {
             progressClassic
             if manualEditable {
-                HStack(spacing: 6) {
+                // Lebar: satu baris; sempit: kotak teks penuh, pilihan + Tambah di baris kedua.
+                let layout = narrowInput ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5)) : AnyLayout(HStackLayout(spacing: 6))
+                layout {
                     KitField(placeholder: "Tugas baru…", text: $newTask, onSubmit: submitNew)
-                    Button(action: cyclePrio) {
-                        HStack(spacing: 3) {
-                            Circle().fill(prioColor(newPrio)).frame(width: 7, height: 7)
-                            Text(newPrio).font(Theme.font(10.5, .semibold)).foregroundStyle(p.ink)
+                    HStack(spacing: 6) {
+                        if !currentCategory.isEmpty {
+                            classicChoice(Text(currentCategory), help: "Kategori tugas baru (klik untuk ganti)", action: cycleCategory)
                         }
-                        .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(Capsule().fill(p.soft))
-                        .contentShape(Capsule())
+                        classicChoice(Text(Image(systemName: "circle.fill")).font(.system(size: 6)).foregroundColor(prioColor(newPrio))
+                                      + Text(" " + newPrio), help: "Prioritas tugas baru (klik untuk ganti)", action: cyclePrio)
+                        if narrowInput { Spacer(minLength: 0) }
+                        KitButton(title: "Tambah", primary: true, help: "Tambah tugas (↩)", action: submitNew).fixedSize()
                     }
-                    .buttonStyle(.plain).pointingHand().help("Prioritas tugas baru (klik untuk ganti)")
-                    KitButton(title: "Tambah", primary: true, help: "Tambah tugas (↩)", action: submitNew)
+                    .fixedSize(horizontal: !narrowInput, vertical: false)
                 }
             }
             filterClassic
@@ -200,6 +215,16 @@ extension AuditWidget {
             }
             .scrollIndicators(.never)
         }
+    }
+
+    private func classicChoice(_ label: Text, help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            label.font(Theme.font(10.5, .semibold)).foregroundStyle(p.ink).lineLimit(1).fixedSize()
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(Capsule().fill(p.soft))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain).pointingHand().help(help)
     }
 
     private func manualRowClassic(_ it: AuditItem) -> some View {
@@ -221,7 +246,7 @@ extension AuditWidget {
             if !it.priority.isEmpty {
                 HStack(spacing: 3) {
                     Circle().fill(prioColor(it.priority)).frame(width: 7, height: 7)
-                    Text(it.priority).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft).lineLimit(1)
+                    Text(it.priority).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft).lineLimit(1).fixedSize()
                 }
             }
             if manualEditable {
@@ -253,14 +278,23 @@ extension AuditWidget {
             DayNavBar(day: day)
             comicProgress
             if manualEditable {
-                HStack(spacing: 7) {
+                let layout = narrowInput ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 7))
+                layout {
                     KitField(placeholder: "Tugas baru…", text: $newTask, onSubmit: submitNew)
-                    Button(newPrio.uppercased(), action: cyclePrio)
-                        .buttonStyle(StickerButtonStyle(fill: prioColor(newPrio), size: 12, tilt: 0))
-                        .pointingHand().help("Prioritas tugas baru (klik untuk ganti)")
-                    Button("TAMBAH!", action: submitNew)
-                        .buttonStyle(StickerButtonStyle(fill: Comic.red, text: .white, size: 12, tilt: -1))
-                        .pointingHand().help("Tambah tugas (↩)")
+                    HStack(spacing: 7) {
+                        if !currentCategory.isEmpty {
+                            Button(currentCategory.uppercased(), action: cycleCategory)
+                                .buttonStyle(StickerButtonStyle(fill: Comic.cyan.opacity(0.6), size: 12, tilt: 0))
+                                .pointingHand().help("Kategori tugas baru (klik untuk ganti)")
+                        }
+                        Button(newPrio.uppercased(), action: cyclePrio)
+                            .buttonStyle(StickerButtonStyle(fill: prioColor(newPrio), size: 12, tilt: 0))
+                            .pointingHand().help("Prioritas tugas baru (klik untuk ganti)")
+                        Button("TAMBAH!", action: submitNew)
+                            .buttonStyle(StickerButtonStyle(fill: Comic.red, text: .white, size: 12, tilt: -1))
+                            .pointingHand().help("Tambah tugas (↩)")
+                    }
+                    .fixedSize()
                 }
                 .padding(.trailing, 4)
             }
@@ -281,6 +315,7 @@ extension AuditWidget {
             .background(Color.white)
             .overlay(Rectangle().strokeBorder(Comic.ink, lineWidth: 2.5))
         }
+        .measureWidth($contentWidth)
     }
 
     private func manualRowComic(_ it: AuditItem) -> some View {
@@ -300,7 +335,7 @@ extension AuditWidget {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if !it.priority.isEmpty {
-                Text(it.priority.uppercased()).font(Comic.title(10)).foregroundStyle(Comic.ink).lineLimit(1)
+                Text(it.priority.uppercased()).font(Comic.title(10)).foregroundStyle(Comic.ink).lineLimit(1).fixedSize()
                     .padding(.horizontal, 3).background(prioColor(it.priority))
                     .overlay(Rectangle().strokeBorder(Comic.ink, lineWidth: 1.2))
             }
