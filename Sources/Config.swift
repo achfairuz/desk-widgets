@@ -9,7 +9,12 @@ import Foundation
 //   "repos": [{"owner": "<org>", "name": "<repo>", "label": "<chip>"}],
 //   "terminal": {"backend": "herdr|tmux|terminal", "target": "…", "app": "Terminal|iTerm2",
 //                "herdrPath": "…", "herdrSocket": "…", "tmuxPath": "…"},
-//   "widgets": {"enabled": ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog", "herdr", "emulator"]},
+//   "widgets": {"enabled": ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog", "herdr", "emulator"],
+//               "byProfile": {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
+//                             "design": ["audit", "timer", "notes", "palette", "moodboard"]}},
+//     (enabled = profil developer; byProfile.<nama> = profil lain, default per profil di ProfileKind.defaultWidgets)
+//   "profile": {"name": "developer|marketing|design"},   (default developer; lihat Profile.swift)
+//   "moodboard": {"dir": "/folder/gambar"},
 //   "prompt": {"prefix": "[Widget Audit #{item}]", "templates": [{"label": "…", "text": "…"}]},
 //   "pm": {"cwd": ["/path/proyek/pm"], "acceptAllSessions": false},
 //   "calendar": {"name": "Audit UI"},
@@ -36,10 +41,19 @@ struct PromptTemplate: Equatable, Sendable {
 enum WidgetID {
     /// Widget berjendela (urutan = urutan menu) + pmDialog (popup, tanpa jendela).
     static let all = ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog", "herdr", "emulator"]
+    /// Widget yang tidak terhubung ke PM/AI (profil Marketing dan Desain).
+    static let extra = ["links", "kpi", "palette", "moodboard"]
+    /// Widget umum yang dipakai semua profil.
+    static let common = ["audit", "calendar", "schedule", "timer", "notes"]
     static let titles: [String: String] = [
         "audit": "Audit", "calendar": "Kalender", "schedule": "Jadwal", "timer": "Timer", "notes": "Catatan",
         "prompt": "Prompt PM", "pmDialog": "Popup izin PM", "herdr": "herdr", "emulator": "Emulator Android",
+        "links": "Tautan Cepat", "kpi": "Target/KPI", "palette": "Palet Warna", "moodboard": "Moodboard",
     ]
+    /// Judul di menu: di luar profil developer widget tugas bernama netral "Tugas".
+    static func title(_ id: String, _ profile: ProfileKind) -> String {
+        id == "audit" && !profile.isDeveloper ? "Tugas" : (titles[id] ?? id)
+    }
     /// Nama lama / alias → id.
     static func normalize(_ s: String) -> String {
         switch s.lowercased() {
@@ -47,6 +61,11 @@ enum WidgetID {
         case "pmdialog", "pm-dialog", "dialog": return "pmDialog"
         case "kalender", "calendar": return "calendar"
         case "catatan", "notes": return "notes"
+        case "tugas", "tasks", "audit": return "audit"
+        case "tautan", "link", "links": return "links"
+        case "target", "kpi": return "kpi"
+        case "palet", "palette": return "palette"
+        case "moodboard": return "moodboard"
         default: return s
         }
     }
@@ -69,7 +88,10 @@ struct ConfigValue: Equatable, Sendable {
     var herdrPath: String
     var herdrSocket: String
     var tmuxPath: String
+    /// Widget aktif untuk profil yang sedang dipakai (developer: widgets.enabled; lainnya: widgets.byProfile.<nama>).
     var enabledWidgets: [String]
+    var profile: ProfileKind = .developer
+    var moodboardDir: String? = nil
     var promptPrefix: String
     var templates: [PromptTemplate]
     var calendarName: String
@@ -82,6 +104,7 @@ struct ConfigValue: Equatable, Sendable {
 
     func isEnabled(_ id: String) -> Bool {
         let c = WidgetID.normalize(id)
+        guard profile.available.contains(c) else { return false }   // mis. Prompt/herdr/emulator di luar profil developer
         if c == "herdr" && backend != .herdr { return false }
         return enabledWidgets.contains(c)
     }
@@ -156,7 +179,7 @@ final class AppConfig: @unchecked Sendable {
             obj = Self.newInstallRaw()
         }
         cache = Self.parse(obj, defaults: defaults)
-        DebugLog.write("config.json dimuat: backend=\(cache!.backend.rawValue) target=\(cache!.target) repos=\(cache!.repos.map(\.full)) widgets=\(cache!.enabledWidgets)")
+        DebugLog.write("config.json dimuat: backend=\(cache!.backend.rawValue) target=\(cache!.target) repos=\(cache!.repos.map(\.full)) profil=\(cache!.profile.rawValue) widgets=\(cache!.enabledWidgets)")
     }
 
     /// Config awal untuk instalasi baru: netral, tanpa repo; backend dipilih dari yang terpasang.
@@ -211,8 +234,13 @@ final class AppConfig: @unchecked Sendable {
         let backend = str(term["backend"]).flatMap { BackendKind(rawValue: $0.lowercased()) } ?? .herdr
         let target = str(term["target"]) ?? str(defaults.string(forKey: "prompt.target")) ?? ""
 
+        let profile = ProfileKind.parse(str((obj["profile"] as? [String: Any])?["name"]))
         var enabled: [String]
-        if let w = (obj["widgets"] as? [String: Any])?["enabled"] as? [String] {
+        if !profile.isDeveloper {
+            // Profil lain punya daftar sendiri; widgets.enabled (developer) tidak disentuh.
+            let by = (obj["widgets"] as? [String: Any])?["byProfile"] as? [String: Any]
+            enabled = (by?[profile.rawValue] as? [String])?.map(WidgetID.normalize) ?? profile.defaultWidgets
+        } else if let w = (obj["widgets"] as? [String: Any])?["enabled"] as? [String] {
             enabled = w.map(WidgetID.normalize)
         } else if legacy {
             // Instalasi lama: semua widget, kecuali yang dimatikan lewat menu (`off.<id>`).
@@ -245,6 +273,8 @@ final class AppConfig: @unchecked Sendable {
                 ?? ProcessInfo.processInfo.environment["HERDR_SOCKET_PATH"] ?? home + "/.config/herdr/herdr.sock",
             tmuxPath: str(term["tmuxPath"]).map(expand) ?? tmuxDefault,
             enabledWidgets: enabled,
+            profile: profile,
+            moodboardDir: str((obj["moodboard"] as? [String: Any])?["dir"]).map(expand),
             promptPrefix: (pr["prefix"] as? String) ?? defaultPrefix,
             templates: templates,
             calendarName: str((obj["calendar"] as? [String: Any])?["name"]) ?? defaultCalendar,
@@ -271,16 +301,42 @@ final class AppConfig: @unchecked Sendable {
         reloadLocked(force: true)
     }
 
-    /// Aktifkan/matikan widget; config lama tanpa `widgets.enabled` diberi daftar lengkap dulu.
+    /// Aktifkan/matikan widget di profil aktif; config lama tanpa `widgets.enabled` diberi daftar lengkap dulu.
+    /// Developer menulis `widgets.enabled`, profil lain `widgets.byProfile.<nama>`.
     func setWidget(_ id: String, enabled on: Bool) {
-        let cur = value.enabledWidgets
+        let v = value
         update { obj in
-            var list = cur.filter { $0 != id }
+            var list = v.enabledWidgets.filter { $0 != id }
             if on { list.append(id) }
-            list = WidgetID.all.filter(list.contains) + list.filter { !WidgetID.all.contains($0) }
+            let order = v.profile.available
+            list = order.filter(list.contains) + (v.profile.isDeveloper ? list.filter { !order.contains($0) } : [])
             var w = obj["widgets"] as? [String: Any] ?? [:]
-            w["enabled"] = list
+            if v.profile.isDeveloper {
+                w["enabled"] = list
+            } else {
+                var by = w["byProfile"] as? [String: Any] ?? [:]
+                by[v.profile.rawValue] = list
+                w["byProfile"] = by
+            }
             obj["widgets"] = w
+        }
+    }
+
+    /// Ganti profil (config.json `profile.name`); kunci lain dipertahankan.
+    func setProfile(_ p: ProfileKind) {
+        update { obj in
+            var d = obj["profile"] as? [String: Any] ?? [:]
+            d["name"] = p.rawValue
+            obj["profile"] = d
+        }
+    }
+
+    /// Folder gambar widget Moodboard (config.json `moodboard.dir`).
+    func setMoodboardDir(_ path: String) {
+        update { obj in
+            var d = obj["moodboard"] as? [String: Any] ?? [:]
+            d["dir"] = path
+            obj["moodboard"] = d
         }
     }
 }

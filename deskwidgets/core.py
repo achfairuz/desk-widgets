@@ -278,6 +278,13 @@ DEFAULT_TEMPLATES = [{"label": "Status?", "text": "Status?"}, {"label": "Mulai i
                      {"label": "Tandai selesai", "text": "Tandai selesai"}, {"label": "Buka PR", "text": "Buka PR"},
                      {"label": "Merge aja", "text": "merge aja"}]
 DEFAULT_PREFIX = "[Widget Audit #{item}]"
+# Profiles (config.json profile.name, native macOS app): developer keeps WIDGETS / widgets.enabled; the others use
+# widgets.byProfile.<name> and never get the PM/AI widgets (prompt, pmDialog, herdr, emulator).
+PROFILES = ("developer", "marketing", "design")
+COMMON_WIDGETS = ["audit", "calendar", "schedule", "timer", "notes"]
+EXTRA_WIDGETS = ["links", "kpi", "palette", "moodboard"]
+PROFILE_DEFAULTS = {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
+                    "design": ["audit", "timer", "notes", "palette", "moodboard"]}
 BACKENDS = ("herdr", "tmux", "terminal", "clipboard")
 
 
@@ -336,7 +343,48 @@ def norm_widget(w):
         return "calendar"
     if l in ("catatan", "notes"):
         return "notes"
+    if l in ("tugas", "tasks", "audit"):
+        return "audit"
+    if l in ("tautan", "link", "links"):
+        return "links"
+    if l in ("target", "kpi"):
+        return "kpi"
+    if l in ("palet", "palette"):
+        return "palette"
+    if l == "moodboard":
+        return "moodboard"
     return w
+
+
+def norm_profile(name):
+    """Profile name as stored in config ("desain" accepted); None when unknown."""
+    l = str(name or "").strip().lower()
+    if l in ("marketing", "pemasaran"):
+        return "marketing"
+    if l in ("design", "desain", "designer"):
+        return "design"
+    return "developer" if l == "developer" else None
+
+
+def profile_name(c):
+    p = c.get("profile") if isinstance(c.get("profile"), dict) else {}
+    return norm_profile(p.get("name")) or "developer"
+
+
+def profile_available(name):
+    """Widgets that can be switched on in this profile (menu order)."""
+    return list(WIDGETS) if name == "developer" else COMMON_WIDGETS + EXTRA_WIDGETS
+
+
+def profile_widgets(c):
+    """Active widgets of the current profile (same rules as Sources/Config.swift)."""
+    name = profile_name(c)
+    if name == "developer":
+        return eff(c)["widgets"]
+    w = c.get("widgets") if isinstance(c.get("widgets"), dict) else {}
+    by = w.get("byProfile") if isinstance(w.get("byProfile"), dict) else {}
+    ws = [norm_widget(x) for x in by[name] if isinstance(x, str)] if isinstance(by.get(name), list) else PROFILE_DEFAULTS[name]
+    return [x for x in profile_available(name) if x in ws]
 
 
 def repos(c):
@@ -1204,6 +1252,224 @@ def audit_set(iid, field, value):
         _save_audit(d)
     res.say("audit #%s: %s = %r" % (iid, field, it.get(field)))
     res.data["item"] = it
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Widgets of the Marketing / Design profiles: links.json, kpi.json, palette.json (same files as the macOS app)
+
+
+def _list_load(name, key):
+    """(document, list) of a {key: [...]} data file; a missing file is an empty list."""
+    p = path(name)
+    if not os.path.exists(p):
+        items = []
+        return {key: items}, items
+    try:
+        d = load(p)
+    except ValueError:
+        raise DeskError("%s tidak valid: %s" % (name, p))
+    if not isinstance(d, dict):
+        raise DeskError("%s tidak valid: %s" % (name, p))
+    items = [i for i in d.get(key, []) if isinstance(i, dict)] if isinstance(d.get(key), list) else []
+    d[key] = items
+    for n, it in enumerate(items):  # entries written by hand may have no id: number them like the app does
+        it.setdefault("id", str(n + 1))
+    return d, items
+
+
+def _next_id(items):
+    nums = [int(str(i.get("id"))) for i in items if str(i.get("id", "")).isdigit()]
+    return str(max(nums) + 1 if nums else len(items) + 1)
+
+
+def _pick(items, key, field, what):
+    """Entry by id, else by name (case-insensitive)."""
+    k = str(key).strip()
+    for it in items:
+        if str(it.get("id")) == k:
+            return it
+    for it in items:
+        if str(it.get(field, "")).strip().lower() == k.lower():
+            return it
+    raise DeskError("%s %r tidak ada" % (what, k))
+
+
+def links_read():
+    return _list_load("links.json", "links")[1]
+
+
+def links_add(title, url):
+    res = Result()
+    url = str(url).strip()
+    if not url:
+        raise DeskError("pakai: deskctl links add \"<judul>\" <url|path>", 2)
+    with locked():
+        d, items = _list_load("links.json", "links")
+        it = {"id": _next_id(items), "title": str(title).strip() or url, "url": url}
+        items.append(it)
+        write_atomic(path("links.json"), d)
+    res.say("tautan #%s ditambahkan: %s -> %s" % (it["id"], it["title"], it["url"]))
+    res.data["link"] = it
+    return res
+
+
+def links_remove(key):
+    res = Result()
+    with locked():
+        d, items = _list_load("links.json", "links")
+        it = _pick(items, key, "title", "tautan")
+        items.remove(it)
+        write_atomic(path("links.json"), d)
+    res.say("tautan #%s dihapus: %s" % (it.get("id"), it.get("title") or it.get("url")))
+    return res
+
+
+def _number(v, what):
+    try:
+        n = float(str(v).strip().replace(",", "."))
+    except ValueError:
+        raise DeskError("%s harus angka, mis. 1000 atau 2.5 (bukan %r)" % (what, str(v)))
+    if n != n or n in (float("inf"), float("-inf")):
+        raise DeskError("%s harus angka" % what)
+    return int(n) if n == int(n) else n
+
+
+def _fmt_num(n):
+    return ("%g" % n) if isinstance(n, float) else str(n)
+
+
+def kpi_read():
+    return _list_load("kpi.json", "items")[1]
+
+
+def kpi_line(it):
+    t, c = it.get("target") or 0, it.get("current") or 0
+    pct = ("%d%%" % round(c / t * 100)) if isinstance(t, (int, float)) and t > 0 and isinstance(c, (int, float)) else "-"
+    unit = (" " + str(it["unit"])) if it.get("unit") else ""
+    return "%-4s %-28s %s / %s%s  %s" % (it.get("id"), it.get("label", ""), _fmt_num(c), _fmt_num(t), unit, pct)
+
+
+def kpi_add(label, target, current=0, unit=""):
+    res = Result()
+    label = str(label).strip()
+    if not label:
+        raise DeskError("pakai: deskctl kpi add \"<label>\" <target> [capaian] [satuan]", 2)
+    with locked():
+        d, items = _list_load("kpi.json", "items")
+        it = {"id": _next_id(items), "label": label, "target": _number(target, "target"),
+              "current": _number(current, "capaian"), "unit": str(unit).strip()}
+        items.append(it)
+        write_atomic(path("kpi.json"), d)
+    res.say("target #%s ditambahkan: %s" % (it["id"], kpi_line(it).split(None, 1)[1]))
+    res.data["item"] = it
+    return res
+
+
+def kpi_set(key, value, field="current"):
+    """Set `current` (or `target`); a value starting with "+" is added to the present one."""
+    res = Result()
+    with locked():
+        d, items = _list_load("kpi.json", "items")
+        it = _pick(items, key, "label", "target")
+        v = str(value).strip()
+        n = _number(v[1:] if v.startswith("+") else v, "target" if field == "target" else "capaian")
+        if v.startswith("+"):
+            old = it.get(field) if isinstance(it.get(field), (int, float)) else 0
+            n = old + n
+            n = int(n) if n == int(n) else n
+        it[field] = n
+        write_atomic(path("kpi.json"), d)
+    res.say(kpi_line(it))
+    res.data["item"] = it
+    return res
+
+
+def kpi_remove(key):
+    res = Result()
+    with locked():
+        d, items = _list_load("kpi.json", "items")
+        it = _pick(items, key, "label", "target")
+        items.remove(it)
+        write_atomic(path("kpi.json"), d)
+    res.say("target #%s dihapus: %s" % (it.get("id"), it.get("label")))
+    return res
+
+
+def norm_hex(s):
+    """"#abc" / "aabbcc" -> "#AABBCC"; None when it is not a hex colour."""
+    h = str(s).strip().lstrip("#").upper()
+    if len(h) == 3:
+        h = "".join(ch * 2 for ch in h)
+    return ("#" + h) if re.fullmatch(r"[0-9A-F]{6}", h) else None
+
+
+def _hexes(colors):
+    out = []
+    for c in colors:
+        h = norm_hex(c)
+        if not h:
+            raise DeskError("warna harus hex #RRGGBB atau #RGB (bukan %r)" % str(c))
+        if h not in out:
+            out.append(h)
+    return out
+
+
+def palette_read():
+    return _list_load("palette.json", "palettes")[1]
+
+
+def palette_new(name, colors=()):
+    res = Result()
+    name = str(name).strip()
+    if not name:
+        raise DeskError("pakai: deskctl palette new \"<nama>\" [hex...]", 2)
+    cs = _hexes(colors)
+    with locked():
+        d, items = _list_load("palette.json", "palettes")
+        if any(str(i.get("name", "")).strip().lower() == name.lower() for i in items):
+            raise DeskError("palet %r sudah ada (tambah warna: deskctl palette add)" % name)
+        it = {"id": _next_id(items), "name": name, "colors": cs}
+        items.append(it)
+        write_atomic(path("palette.json"), d)
+    res.say("palet #%s dibuat: %s %s" % (it["id"], name, " ".join(cs)))
+    res.data["palette"] = it
+    return res
+
+
+def palette_add(key, colors):
+    res = Result()
+    cs = _hexes(colors)
+    if not cs:
+        raise DeskError("pakai: deskctl palette add \"<palet>\" <hex>...", 2)
+    with locked():
+        d, items = _list_load("palette.json", "palettes")
+        it = _pick(items, key, "name", "palet")
+        cur = [norm_hex(c) or str(c) for c in it.get("colors", [])] if isinstance(it.get("colors"), list) else []
+        it["colors"] = cur + [c for c in cs if c not in cur]
+        write_atomic(path("palette.json"), d)
+    res.say("palet #%s %s: %s" % (it.get("id"), it.get("name"), " ".join(it["colors"])))
+    res.data["palette"] = it
+    return res
+
+
+def palette_remove(key, color=None):
+    """Remove one colour from a palette, or the whole palette when `color` is None."""
+    res = Result()
+    with locked():
+        d, items = _list_load("palette.json", "palettes")
+        it = _pick(items, key, "name", "palet")
+        if color is None:
+            items.remove(it)
+            res.say("palet #%s dihapus: %s" % (it.get("id"), it.get("name")))
+        else:
+            h = norm_hex(color)
+            cur = [norm_hex(c) or str(c) for c in it.get("colors", [])] if isinstance(it.get("colors"), list) else []
+            if not h or h not in cur:
+                raise DeskError("warna %r tidak ada di palet %s" % (str(color), it.get("name")))
+            it["colors"] = [c for c in cur if c != h]
+            res.say("palet #%s %s: %s dihapus" % (it.get("id"), it.get("name"), h))
+        write_atomic(path("palette.json"), d)
     return res
 
 

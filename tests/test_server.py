@@ -99,6 +99,23 @@ class EndpointTest(ServerTest):
         self.assertEqual(item2["prs"], [{"key": "my-app#12", "label": "app #12",
                                          "url": "https://github.com/my-org/my-app/pull/12"}])
 
+    def test_profile_keys_do_not_break_the_web_ui(self):
+        # profile.name / widgets.byProfile belong to the native macOS app; the web UI keeps using widgets.enabled.
+        c = self.read_json("config.json") if os.path.exists(os.path.join(self.home, "config.json")) else {"version": 2}
+        c.update({"profile": {"name": "marketing"}, "moodboard": {"dir": "/tmp/mood"},
+                  "widgets": {"enabled": ["audit", "notes", "prompt"], "byProfile": {"marketing": ["audit", "links", "kpi"]}}})
+        self.write_json("config.json", c)
+        st, s, _ = self.request("GET", "/api/state")
+        self.assertEqual(st, 200)
+        self.assertEqual(s["config"]["widgets"], ["audit", "notes", "prompt"])
+        st, obj, _ = self.request("POST", "/api/config", {"key": "widgets.enabled", "value": ["audit", "timer"]})
+        self.assertEqual(st, 200)
+        saved = self.read_json("config.json")
+        self.assertEqual(saved["widgets"], {"enabled": ["audit", "timer"], "byProfile": {"marketing": ["audit", "links", "kpi"]}})
+        self.assertEqual(saved["profile"], {"name": "marketing"})
+        st, obj, _ = self.request("POST", "/api/config", {"key": "widgets.enabled", "value": ["links"]})
+        self.assertEqual(st, 400)
+
     def test_widgets_enabled_respected(self):
         st, obj, _ = self.request("POST", "/api/config", {"key": "widgets.enabled", "value": ["audit", "notes"]})
         self.assertEqual(st, 200)

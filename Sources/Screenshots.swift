@@ -4,6 +4,9 @@ import AppKit
 // MARK: - `DeskWidgets --render-screenshots <folder>`
 //
 // Render widget Audit, Timer, Catatan dan Prompt untuk setiap tema ke <folder>/macos-<tema>.png lalu keluar.
+// `--profile <developer|marketing|design|all>` (default: profil di config.json): profil lain dirender ke
+// <folder>/macos-<profil>-<tema>.png dengan widget profil itu (Marketing: Tugas manual, Target/KPI, Tautan Cepat;
+// Desain: Tugas manual, Palet Warna, Moodboard), dari links.json / kpi.json / palette.json / moodboard.dir.
 // `--detail <id>` (boleh berulang): popup detail tugas itu juga, ke <folder>/macos-<tema>-detail-<id>.png.
 // `--agents`: panel "Agent butuh kamu" dari agent-attention.json di folder data, ke <folder>/macos-<tema>-agents.png.
 // Jendela offscreen yang tidak pernah ditampilkan (tidak di-orderFront, policy .prohibited); ImageRenderer tidak
@@ -21,23 +24,53 @@ enum ScreenshotRenderer {
         AppConfig.shared.readOnly = true
         let dir = URL(fileURLWithPath: args[i + 1], isDirectory: true)
         let details = args.indices.filter { args[$0] == "--detail" && $0 + 1 < args.count }.map { args[$0 + 1] }
-        let code = MainActor.assumeIsolated { render(to: dir, details: details, agents: args.contains("--agents")) }
+        var profiles = [AppConfig.shared.value.profile]
+        if let j = args.firstIndex(of: "--profile"), j + 1 < args.count {
+            if args[j + 1] == "all" {
+                profiles = ProfileKind.allCases
+            } else if let k = ProfileKind(rawValue: args[j + 1]) {
+                profiles = [k]
+            } else {
+                FileHandle.standardError.write(Data("profil tidak dikenal: \(args[j + 1]) (developer, marketing, design, all)\n".utf8))
+                exit(2)
+            }
+        }
+        let code = MainActor.assumeIsolated {
+            render(to: dir, details: details, agents: args.contains("--agents"), profiles: profiles)
+        }
         exit(code)
     }
 
     @MainActor
-    static func render(to dir: URL, details: [String] = [], agents: Bool = false) -> Int32 {
+    static func render(to dir: URL, details: [String] = [], agents: Bool = false,
+                       profiles: [ProfileKind] = [.developer]) -> Int32 {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let audit = AuditStore()
         let timer = TimerStore()
         let notes = NotesStore()
         let prompt = PromptStore()
+        let extra = ScreenshotPage.Extra(links: LinksStore(watch: false), kpi: KPIStore(watch: false),
+                                         palettes: PaletteStore(watch: false), moodboard: MoodboardStore(watch: false))
         NSApplication.shared.setActivationPolicy(.prohibited)
         var failed = false
         var jobs: [(ThemeKind, String, AnyView)] = []
         if agents { AgentAttentionWatcher.shared.preview(AgentAttention.readState().alerts) }
         PRConflictWatcher.shared.preview()   // badge "Konflik" dari pr-conflicts.json di folder data (tanpa cek gh)
-        for kind in ThemeKind.allCases {
+        for profile in profiles where !profile.isDeveloper {
+            for kind in ThemeKind.allCases {
+                jobs.append((kind, "macos-\(profile.rawValue)-\(kind.rawValue).png",
+                             AnyView(ScreenshotPage(kind: kind, audit: audit, timer: timer, notes: notes, prompt: prompt,
+                                                    profile: profile, extra: extra)
+                                .environment(\.palette, kind.palette).environment(\.profile, profile))))
+                for id in details {
+                    jobs.append((kind, "macos-\(profile.rawValue)-\(kind.rawValue)-detail-\(id).png",
+                                 AnyView(AuditDetailCard(audit: audit, id: id, promptAvailable: false)
+                                    .padding(20).background(ScreenshotPage.backdrop(kind))
+                                    .environment(\.palette, kind.palette).environment(\.profile, profile))))
+                }
+            }
+        }
+        for kind in ThemeKind.allCases where profiles.contains(.developer) {
             if agents {
                 jobs.append((kind, "macos-\(kind.rawValue)-agents.png",
                              AnyView(AgentAttentionCard().padding(20).background(ScreenshotPage.backdrop(kind))
@@ -96,9 +129,19 @@ struct ScreenshotPage: View {
     let timer: TimerStore
     let notes: NotesStore
     let prompt: PromptStore
+    var profile: ProfileKind = .developer
+    var extra: Extra? = nil
+
+    /// Store widget profil Marketing / Desain.
+    struct Extra {
+        let links: LinksStore
+        let kpi: KPIStore
+        let palettes: PaletteStore
+        let moodboard: MoodboardStore
+    }
 
     private func sized<V: View>(_ id: String, _ v: V) -> some View {
-        let s = Layouts.spec(id, kind).cardSize
+        let s = Layouts.spec(id, kind, profile).cardSize
         return v.frame(width: s.width + Theme.shadowPad * 2, height: s.height + Theme.shadowPad * 2)
     }
 
@@ -108,9 +151,24 @@ struct ScreenshotPage: View {
                 sized("timer", TimerWidget(store: timer))
                 sized("notes", NotesWidget(store: notes))
             }
-            VStack(spacing: 2) {
-                sized("audit", AuditWidget(store: audit))
-                sized("prompt", PromptWidget(store: prompt, audit: audit))
+            switch (profile, extra) {
+            case (.marketing, let e?):
+                VStack(spacing: 2) {
+                    sized("audit", AuditWidget(store: audit))
+                    sized("kpi", KPIWidget(store: e.kpi))
+                }
+                sized("links", LinksWidget(store: e.links))
+            case (.design, let e?):
+                VStack(spacing: 2) {
+                    sized("audit", AuditWidget(store: audit))
+                    sized("palette", PaletteWidget(store: e.palettes))
+                }
+                sized("moodboard", MoodboardWidget(store: e.moodboard))
+            default:
+                VStack(spacing: 2) {
+                    sized("audit", AuditWidget(store: audit))
+                    sized("prompt", PromptWidget(store: prompt, audit: audit))
+                }
             }
         }
         .padding(20)

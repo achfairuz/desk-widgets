@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+### Profiles: Developer, Marketing, Design (native macOS app)
+
+- New config key `profile.name` = `developer` (default) | `marketing` | `design`, switched from the menu bar
+  (**Profil**) or with `deskctl config set profile.name <name>`; the app follows without a restart. A config without
+  the key behaves exactly as before.
+- Each profile has its own default widgets and layout; positions are saved per profile and per theme. `developer`
+  keeps `widgets.enabled`; the others use `widgets.byProfile.<name>` (Widget menu, `deskctl config
+  enable-widget`/`disable-widget`).
+  - `marketing`: Tasks (manual), Calendar, Schedule, Notes, Timer, **Tautan Cepat** (quick links), **Target/KPI**.
+  - `design`: Tasks (manual), Notes, Timer, **Palet Warna** (colour palettes), **Moodboard**.
+- Outside `developer` there is no Prompt, herdr, emulator, PM/agent popup or PR conflict check; the agent detector,
+  the conflict checker and the PM message watcher are stopped.
+- Tasks in manual mode (title "Tugas"): add a task, click the status chip (belum → berjalan → selesai) and delete,
+  right in the widget and in the detail popup; PR/PM columns and buttons are hidden. Same `audit.json` (fields and
+  `history` as written by `deskctl`), so `deskctl audit …` keeps working. A reopened task gets a history entry
+  `belum`. Clicking does not start the timer or create calendar blocks.
+- New widgets, in Pastel, Anime and Comic: quick links (`links.json`; web address, other URL scheme, or a file/app
+  path), targets with progress bars (`kpi.json`; numbers typed the Indonesian way are accepted, e.g. `1.000`,
+  `1,5`, `12rb`), colour palettes (`palette.json`; click = copy hex, right click = remove, add from a hex or the
+  system colour picker), moodboard (images of the folder in `moodboard.dir`, newest first, at most 60). Files are
+  written atomically under the same lock as `deskctl` and reloaded when changed from outside.
+- `deskctl links`, `deskctl kpi`, `deskctl palette` (list / add / remove …); `deskctl config show` prints the
+  profile; `config set profile.name` rejects unknown names.
+- `DeskWidgets --selftest profiles`, and `--render-screenshots <folder> --profile <name|all>`.
+- The new widgets and manual Tasks use the same drag handles as the other cards (header / caption box and the empty
+  parts of the card), lift and snap while dragged, follow **Kunci posisi**, and fade in / out when a profile switch
+  adds or removes them. `--selftest drag` covers them too: hit-testing in all three themes, and synthetic mouse
+  events (header drag moves the window, lock holds it, the add button and text fields still take their clicks).
+- Web UI and desktop app: unchanged, they ignore the new keys (profiles there come later).
+
 ### Native macOS app: widgets can be dragged again, with drag polish and animations
 
 - Fix: in the Pastel and Anime themes a widget could no longer be moved. The drag handle was an AppKit view placed

@@ -65,6 +65,48 @@ lives in a terminal you are not always looking at. DeskWidgets puts it on your d
 | **Agents waiting** (`agents`) | Popup when *another* agent (Claude Code in a herdr pane) waits for you: folder trust, a permission prompt, or a question. [More](#agents-waiting-for-you) |
 | **herdr** (`herdr`) | Opens/focuses herdr in Terminal (native macOS app, herdr backend only). |
 | **Emulator** (`emulator`) | Live mirror of an Android emulator via `adb` (native macOS app, off by default). |
+| **Quick links** (`links`) | *Tautan Cepat*: sites, documents and apps opened with one click; add and remove them in the widget or with `deskctl links` (native macOS app, Marketing profile). |
+| **Targets / KPI** (`kpi`) | A few numbers, target vs. achieved, with progress bars; edited in the widget or with `deskctl kpi` (native macOS app, Marketing profile). |
+| **Colour palettes** (`palette`) | *Palet Warna*: several palettes; click a swatch to copy its hex, add colours from a hex or the system colour picker, or with `deskctl palette` (native macOS app, Design profile). |
+| **Moodboard** (`moodboard`) | Grid of the images in a folder you choose; click to open one (native macOS app, Design profile). |
+
+### Profiles (native macOS app)
+
+Not everyone runs a PM/AI session. A **profile** picks the widget set, the default layout and whether the app talks
+to a PM session at all. Switch from the menu bar (**Profil**) or with `deskctl config set profile.name marketing`;
+the app follows within a few seconds, no restart.
+
+| Profile | Widgets by default | Connected to the PM/AI session |
+|---|---|---|
+| `developer` (default) | Tasks, Calendar, Schedule, Timer, Notes, Prompt, PM dialog, herdr | Yes: exactly as before |
+| `marketing` | Tasks (manual), Calendar, Schedule, Notes, Timer, Quick links, Targets/KPI | No |
+| `design` | Tasks (manual), Notes, Timer, Colour palettes, Moodboard | No |
+
+- Outside `developer` there is no Prompt, herdr, emulator, PM/agent popup or PR conflict check, and their watchers
+  stop (nothing polls herdr, `gh` or `pm-messages.json`).
+- **Tasks in manual mode** (widget title "Tugas"): type a task and press ↩, click the status chip to go
+  *belum → berjalan → selesai*, delete with the bin (click twice). PR and PM columns/buttons are hidden. It is the
+  same `audit.json`, so `deskctl audit …` keeps working; unlike `deskctl audit start`, a click does not start the
+  timer or create a calendar block.
+- Each profile has its own enabled list (`widgets.byProfile.<name>`, changed by the Widget menu or
+  `deskctl config enable-widget`/`disable-widget` while that profile is active) and its own saved positions per
+  theme. `developer` keeps using `widgets.enabled`, so an existing config behaves exactly as before.
+- Data of the new widgets are plain JSON files in the data folder, written atomically and reloaded when they change:
+  `links.json`, `kpi.json`, `palette.json`; the moodboard folder is `moodboard.dir` in `config.json`.
+- The web UI and the desktop app do not have profiles yet; they ignore these keys.
+
+```bash
+deskctl config set profile.name marketing          # developer | marketing | design
+deskctl links add "Meta Ads" business.facebook.com # also: mailto:…, /Applications/Figma.app, ~/Documents/brief.pdf
+deskctl kpi add "Leads" 1000 640 leads             # label, target, achieved, unit
+deskctl kpi set Leads +25                          # or an absolute number; `kpi target Leads 1200`
+deskctl palette new "Brand" "#FF8FB8" 5B4A6B       # then: palette add Brand "#FFE38A"
+deskctl config set moodboard.dir ~/Pictures/moodboard
+```
+
+`DeskWidgets --selftest profiles` checks the profile rules headlessly, and
+`DeskWidgets --render-screenshots <folder> --profile <developer|marketing|design|all>` renders each profile
+(`macos-<profile>-<theme>.png`).
 
 ### Platform support
 
@@ -323,6 +365,7 @@ deskctl config add-template "Deploy" "please deploy to staging"
 deskctl config remove-template "Buka PR"
 deskctl config set prompt.prefix "[Widget #{item}]"
 deskctl config set calendar.name "Work"
+deskctl config set profile.name design                 # developer | marketing | design (native macOS app)
 deskctl config set theme.name comic                    # auto | light | dark | pastel | anime | comic
 deskctl config set notes.autoLog false                 # stop logging status changes to today's notes
 deskctl config set pm.cwd '["~/work/pm"]'
@@ -335,6 +378,9 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `terminal.app` | `Terminal` | `Terminal` or `iTerm2` (terminal backend) |
 | `terminal.herdrPath`, `terminal.herdrSocket`, `terminal.tmuxPath` | auto | Binary/socket overrides |
 | `widgets.enabled` | all except `emulator` | Active widgets; the desktop app opens one window for each |
+| `profile.name` | `developer` | `developer`, `marketing` or `design`: widget set and layout of the native macOS app ([Profiles](#profiles-native-macos-app)) |
+| `widgets.byProfile.<name>` | per profile | Active widgets of the `marketing` / `design` profile (`audit calendar schedule timer notes links kpi palette moodboard`) |
+| `moodboard.dir` | none | Folder with the images of the Moodboard widget |
 | `prompt.prefix` | `[Widget Audit #{item}]` | `{item}` = task id; without a task the ` #{item}` part is dropped |
 | `prompt.templates` | a few defaults | Quick-action chips `{label, text}` |
 | `repos`, `default`, `org` | none | PR chips; each repo `{owner, name, label}` |

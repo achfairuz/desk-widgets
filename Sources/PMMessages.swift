@@ -44,6 +44,13 @@ final class PMMessageStore: ObservableObject {
         }
     }
 
+    /// Berhenti memantau pm-messages.json (profil tanpa PM); start() berikutnya tidak memberi notifikasi pesan lama.
+    func stop() {
+        guard started else { return }
+        started = false
+        timer?.invalidate(); timer = nil
+    }
+
     func isNew(_ m: PMMessage) -> Bool { !seen.contains(m.id) }
     var unreadCount: Int { messages.filter(isNew).count }
 

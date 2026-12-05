@@ -98,7 +98,7 @@ extension AuditItem {
         guard let last = ev.filter({ $0.0 < dayEnd }).max(by: { $0.0 < $1.0 }) else { return "belum" }
         switch last.1 {
         case "mulai": return "berjalan"
-        case "menunggu-pr", "review", "revisi", "hold", "selesai": return last.1
+        case "menunggu-pr", "review", "revisi", "hold", "selesai", "belum": return last.1   // "belum": dibuka lagi (mode manual)
         case "lanjut": return last.2 ?? "berjalan"      // resume: kembali ke status sebelum hold
         case "batal": return "dibatalkan"
         default: return nil

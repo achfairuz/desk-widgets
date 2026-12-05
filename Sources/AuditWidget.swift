@@ -323,6 +323,13 @@ struct AuditWidget: View {
     /// Bagian "Sedang digarap" dilipat (diingat di UserDefaults).
     @AppStorage("audit.runningCollapsed") var runningCollapsed = false
     @ObservedObject var day = DaySelection.shared
+    /// Di luar profil developer: mode manual (TaskManual.swift), tanpa kolom/tombol PR dan PM.
+    @Environment(\.profile) var profile
+    @State var newTask = ""
+    @State var newPrio = "Sedang"
+    @State var confirmDelete: String?
+
+    var manual: Bool { !profile.isDeveloper }
 
     var body: some View {
         if p.isComic { comicBody } else { classicBody }
@@ -457,9 +464,11 @@ struct AuditWidget: View {
     // MARK: Klasik (Pastel / Anime)
 
     var classicBody: some View {
-        WidgetCard(emoji: p.isAnime ? "🏮" : "📋", title: store.title, accent: p.accent) {
+        WidgetCard(emoji: p.isAnime ? "🏮" : "📋", title: displayTitle, accent: p.accent) {
             VStack(alignment: .leading, spacing: 8) {
-                if store.fileMissing {
+                if manual {
+                    manualClassic
+                } else if store.fileMissing {
                     emptyClassic
                 } else {
                     progressClassic
@@ -495,7 +504,7 @@ struct AuditWidget: View {
         .frame(maxWidth: .infinity)
     }
 
-    private var progressClassic: some View {
+    var progressClassic: some View {
         let total = max(dayItems.count, 1)
         let frac = Double(dayDone) / Double(total)
         return VStack(alignment: .leading, spacing: 4) {
@@ -541,7 +550,7 @@ struct AuditWidget: View {
         }
     }
 
-    private var filterClassic: some View {
+    var filterClassic: some View {
         HStack(spacing: 5) {
             ForEach(filterCases, id: \.self) { f in
                 let sel = filter == f
@@ -635,7 +644,7 @@ struct AuditWidget: View {
         .padding(.horizontal, 8)
     }
 
-    private func rowFill(_ it: AuditItem) -> Color {
+    func rowFill(_ it: AuditItem) -> Color {
         if store.selectedId == it.id { return p.accent.opacity(p.isAnime ? 0.42 : 0.3) }
         let hover = hovered == it.id
         if it.isRunning {
@@ -691,9 +700,11 @@ struct AuditWidget: View {
 // MARK: - Komik: panel papan tugas dengan tabel bergaris tebal dan stiker status.
 extension AuditWidget {
     var comicBody: some View {
-        ComicPanel(caption: store.title, captionColor: Comic.red, tilt: -0.6,
-                   trailing: store.fileMissing ? nil : "\(dayDone)/\(dayItems.count) beres!" + (dayCancelled > 0 ? " · \(dayCancelled) batal" : "")) {
-            if store.fileMissing {
+        ComicPanel(caption: displayTitle, captionColor: Comic.red, tilt: -0.6,
+                   trailing: store.fileMissing && !manual ? nil : "\(dayDone)/\(dayItems.count) beres!" + (dayCancelled > 0 ? " · \(dayCancelled) batal" : "")) {
+            if manual {
+                manualComic
+            } else if store.fileMissing {
                 VStack {
                     Spacer()
                     Text("BELUM ADA MISI!").font(Comic.title(24)).foregroundStyle(Comic.ink)
@@ -713,7 +724,7 @@ extension AuditWidget {
         }
     }
 
-    private var comicProgress: some View {
+    var comicProgress: some View {
         let n = max(dayItems.count, 1)
         return VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 2) {
@@ -747,7 +758,7 @@ extension AuditWidget {
         .padding(.top, 2)
     }
 
-    private var comicFilter: some View {
+    var comicFilter: some View {
         HStack(spacing: 7) {
             ForEach(filterCases, id: \.self) { f in
                 let sel = filter == f
@@ -826,7 +837,7 @@ extension AuditWidget {
         .overlay(Rectangle().strokeBorder(Comic.ink, lineWidth: 2.5))
     }
 
-    private func comicRowFill(_ it: AuditItem) -> Color {
+    func comicRowFill(_ it: AuditItem) -> Color {
         if store.selectedId == it.id { return Comic.cyan.opacity(0.45) }
         if hovered == it.id { return Comic.yellow.opacity(0.4) }
         return it.isRevision ? RevisiColor.comic.opacity(0.3) : it.isRunning ? Comic.yellow.opacity(0.7) : Color.clear
