@@ -18,6 +18,13 @@ struct PromptHistoryEntry: Codable, Identifiable, Equatable {
     var images: [String]?
     /// Balasan lanjutan dari popup "Balasan PM": id prompt awal percakapan.
     var parent: UUID?
+    /// Sesi PM (pane herdr/tmux) tujuan prompt ini; balasan dalam percakapan yang sama dikirim ke pane ini juga.
+    /// nil = terminal.target dari config.
+    var pane: String?
+    var paneBackend: String?
+    var tab: String?
+
+    var origin: PaneOrigin? { PaneOrigin(pane: pane, backend: paneBackend, tab: tab) }
 }
 
 /// Mengirim instruksi ke sesi PM (Claude Code) lewat backend terminal di config.json (herdr / tmux / Terminal.app),
@@ -53,8 +60,10 @@ final class PromptStore: ObservableObject {
     private var poller: Timer?
     private var statusInFlight = false
 
-    var target: String { AppConfig.shared.value.target }
-    var backend: TerminalBackend { Backends.current() }
+    var target: String { route.pane ?? AppConfig.shared.value.target }
+    /// Ke mana prompt baru dikirim (sesi PM aktif / dipilih / terminal.target), tanpa memanggil herdr.
+    var route: PMRoute { PMSessionStore.shared.preview() }
+    var backend: TerminalBackend { route.backend }
 
     var dryRun: Bool {
         dryRunOverride ?? (UserDefaults.standard.bool(forKey: "prompt.dryRun")
@@ -167,6 +176,7 @@ final class PromptStore: ObservableObject {
             Task { @MainActor in self?.refreshStatus() }
         }
         PromptReplyPopup.store = self
+        PMSessionStore.shared.start()
         Self.cleanupOldImages()
         // Pemantauan tidak dilanjutkan setelah app dibuka ulang.
         for i in history.indices where history[i].replyState == "menunggu" { history[i].replyState = "terlewat" }
@@ -205,6 +215,8 @@ final class PromptStore: ObservableObject {
         var parent: UUID? = nil
         /// Dari editor widget (teks/lampiran editor dikosongkan setelah terkirim) atau dari kotak balas popup.
         var fromEditor = true
+        /// Pane yang ditanggapi (kabar PM / percakapan); nil = prompt baru → sesi aktif / dipilih.
+        var origin: PaneOrigin? = nil
     }
     @Published private(set) var pending: Pending?
     @Published var forceArmed = false
@@ -223,13 +235,20 @@ final class PromptStore: ObservableObject {
                           phase: .checking, images: images))
     }
 
-    /// Balas dari popup "Balasan PM": jalur kirim yang sama (cek kotak input terminal PM dulu),
+    /// Balas dari popup "Balasan PM" / kabar PM: jalur kirim yang sama (cek kotak input terminal PM dulu),
     /// awalan [Widget Audit #id] mengikuti prompt asal, dicatat sebagai lanjutan percakapan `thread`.
-    func sendReply(_ text: String, item: String?, thread: UUID?) {
+    /// Tujuan: `origin` (pane pengirim kabar), selain itu pane prompt awal percakapan, selain itu sesi aktif.
+    func sendReply(_ text: String, item: String?, thread: UUID?, origin: PaneOrigin? = nil) {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sending, !body.isEmpty else { return }
+        let o = origin ?? thread.flatMap { t in history.first { $0.id == t }?.origin }
         startSend(Pending(item: item, body: body, message: Self.message(item: item, text: body), phase: .checking,
-                          parent: thread, fromEditor: false))
+                          parent: thread, fromEditor: false, origin: o))
+    }
+
+    /// Rute sungguhan untuk pesan yang menunggu (cek pane masih ada). Dipanggil di latar belakang.
+    private var routeInputs: (ConfigValue, String?, [PMSession]) {
+        (AppConfig.shared.value, PMSessionStore.shared.effectivePick, PMSessionStore.shared.sessions)
     }
 
     private func startSend(_ p: Pending) {
@@ -250,16 +269,17 @@ final class PromptStore: ObservableObject {
     private func checkAndSend() {
         guard let pend = pending, !checkInFlight else { return }
         checkInFlight = true
-        let backend = backend, fake = fakeInput
+        let (c, pick, sessions) = routeInputs, fake = fakeInput
         DispatchQueue.global(qos: .userInitiated).async {
-            let state = fake ?? Self.readInputState(backend: backend)
+            let route = PMSessionStore.resolveLive(c, origin: pend.origin, pick: pick, sessions: sessions)
+            let state = fake ?? Self.readInputState(backend: route.backend)
             Task { @MainActor in
                 self.checkInFlight = false
                 guard var cur = self.pending, cur.message == pend.message else { return }   // dibatalkan
-                DebugLog.write("prompt input check: \(state)")
+                DebugLog.write("prompt input check: \(state) -> \(route.backend.label) (\(route.source.rawValue))")
                 switch state {
                 case .empty:
-                    self.deliver(cur)
+                    self.deliver(cur, route: route)
                 case .typing(let t):
                     if case .waiting = cur.phase {} else { cur.since = Date() }
                     if Date().timeIntervalSince(cur.since) > Self.waitLimit {
@@ -315,15 +335,19 @@ final class PromptStore: ObservableObject {
         deliver(cur)
     }
 
-    private func deliver(_ cur: Pending) {
+    private func deliver(_ cur: Pending, route known: PMRoute? = nil) {
         stopRecheck()
         forceArmed = false
         pending = nil
-        let backend = backend, dry = dryRun
+        let dry = dryRun, (c, pick, sessions) = routeInputs
         DispatchQueue.global(qos: .userInitiated).async {
-            let err = backend.send(cur.message, dryRun: dry)
+            let route = known ?? PMSessionStore.resolveLive(c, origin: cur.origin, pick: pick, sessions: sessions)
+            let err = route.backend.send(cur.message, dryRun: dry)
             if dry { Thread.sleep(forTimeInterval: 0.6) }
-            Task { @MainActor in self.finishSend(item: cur.item, body: cur.body, images: cur.images, parent: cur.parent, fromEditor: cur.fromEditor, error: err, dry: dry) }
+            Task { @MainActor in
+                self.finishSend(item: cur.item, body: cur.body, images: cur.images, parent: cur.parent, fromEditor: cur.fromEditor,
+                                error: err, dry: dry, route: route)
+            }
         }
     }
 
@@ -429,25 +453,34 @@ final class PromptStore: ObservableObject {
     }
 
     private func finishSend(item: String?, body: String, images: [String] = [], parent: UUID? = nil, fromEditor: Bool = true,
-                            error: String?, dry: Bool) {
+                            error: String?, dry: Bool, route: PMRoute? = nil) {
         sending = false
         pending = nil
         let status = error != nil ? "gagal" : (dry ? "dry-run" : "terkirim")
-        DebugLog.write("prompt send status=\(status) item=\(item ?? "umum") error=\(error ?? "-")")
+        DebugLog.write("prompt send status=\(status) item=\(item ?? "umum") to=\(route.map { "\($0.backend.label) (\($0.source.rawValue))" } ?? "-") error=\(error ?? "-")")
         var entry = PromptHistoryEntry(date: Date(), item: item, text: body, status: status, error: error)
         if !images.isEmpty { entry.images = images }
         entry.parent = parent
+        if let r = route, r.isSession, let pane = r.pane {
+            entry.pane = pane
+            entry.paneBackend = r.paneBackend?.rawValue
+            entry.tab = r.tab
+        }
         history.insert(entry, at: 0)
         if history.count > Self.historyLimit { history.removeLast(history.count - Self.historyLimit) }
         saveHistory()
         // Tunggu balasan PM (dry-run hanya kalau layar palsu dipasang untuk uji).
         if error == nil && (!dry || replies.fakeScreenPath != nil) {
-            replies.watch(entryID: entry.id, message: Self.message(item: item, text: body, images: images), item: item)
+            replies.watch(entryID: entry.id, message: Self.message(item: item, text: body, images: images), item: item,
+                          backend: route?.backend, pane: route?.isSession == true ? route?.pane : nil)
         }
+        let to = route.flatMap { $0.isSession ? $0.tab ?? $0.pane : nil }.map { " → \($0)" } ?? ""
         if let error {
-            feedback = Feedback(ok: false, message: error)
+            feedback = Feedback(ok: false, message: (route?.note.map { $0 + ". " } ?? "") + error)
+        } else if let note = route?.note {
+            feedback = Feedback(ok: false, message: note)
         } else {
-            feedback = Feedback(ok: true, message: dry ? "Dry-run: perintah dicatat, tidak dikirim" : "Terkirim ke PM ✓")
+            feedback = Feedback(ok: true, message: dry ? "Dry-run: perintah dicatat, tidak dikirim" : "Terkirim ke PM\(to) ✓")
             // Teks hanya dikosongkan kalau tidak diubah selama pengiriman.
             if fromEditor {
                 if text.trimmingCharacters(in: .whitespacesAndNewlines) == body { text = "" }
@@ -672,6 +705,7 @@ struct PromptWidget: View {
     @ObservedObject var audit: AuditStore
     /// Kabar dari PM (`deskctl notify`) ikut tampil di riwayat sebagai gelembung "PM".
     @ObservedObject var msgs = PMMessageStore.shared
+    @ObservedObject var pmSessions = PMSessionStore.shared
 
     enum SideRow: Identifiable {
         case entry(PromptHistoryEntry), msg(PMMessage)
@@ -848,7 +882,7 @@ struct PromptWidget: View {
         if store.sending && store.pending == nil {
             HStack(spacing: 4) {
                 ProgressView().controlSize(.mini)
-                Text(store.dryRun ? "dry-run…" : "mengirim ke \(store.backend.label)…")
+                Text(store.dryRun ? "dry-run…" : "mengirim \(store.route.shortLabel)…")
             }
             .font(p.isComic ? Comic.bold(11) : Theme.font(10, .semibold))
             .foregroundStyle(p.isComic ? Comic.ink : p.inkSoft)
@@ -861,6 +895,46 @@ struct PromptWidget: View {
         }
     }
 
+    /// Tujuan prompt ("→ widget") + pemilih sesi PM lain (pm-sessions.json).
+    private var sessionPicker: some View {
+        let r = store.route
+        let sessions = pmSessions.sessions
+        let pick = pmSessions.effectivePick
+        let help: String = {
+            switch r.source {
+            case .picked: return "Dikirim ke sesi PM yang kamu pilih (\(r.pane ?? "")). Klik untuk ganti."
+            case .active: return "Dikirim ke sesi PM yang terakhir kamu pakai (\(r.pane ?? "")). Klik untuk pilih sesi lain."
+            case .fixed: return "terminal.follow = fixed: selalu ke terminal.target (\(r.backend.label))."
+            default: return "Belum ada sesi PM tercatat; dikirim ke terminal.target (\(r.backend.label)).\nAtur: deskctl config set-backend <herdr|tmux|terminal> <target>"
+            }
+        }()
+        return Menu {
+            Button((pick == nil ? "✓ " : "") + "Ikuti sesi aktif" + (pmSessions.active.map { " (\($0.label))" } ?? "")) {
+                pmSessions.pick = nil
+            }
+            if !sessions.isEmpty { Divider() }
+            ForEach(sessions) { s in
+                Button((pick == s.pane ? "✓ " : "") + s.label + "  ·  " + s.pane + (s.workspace.map { "  ·  \($0)" } ?? "")) {
+                    pmSessions.pick = s.pane
+                }
+            }
+            if sessions.isEmpty {
+                Text("Belum ada sesi PM tercatat (hook deskctl)")
+            }
+        } label: {
+            Text(r.shortLabel + (sessions.count > 1 || pick != nil ? " ▾" : ""))
+                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                .foregroundStyle((p.isComic ? Comic.ink : p.inkSoft).opacity(0.8))
+                .lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .pointingHand()
+        .help(help)
+        .onAppear { pmSessions.reload(force: true) }
+    }
+
     private var sidePanel: some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 5) {
@@ -870,9 +944,7 @@ struct PromptWidget: View {
             }
             .help(store.pmError ?? "Status pane PM, diperbarui tiap 5 dtk")
             HStack(spacing: 4) {
-                Text("→ \(store.backend.label)")
-                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                    .foregroundStyle((p.isComic ? Comic.ink : p.inkSoft).opacity(0.8))
+                sessionPicker
                 if store.dryRun {
                     Text("DRY-RUN").font(.system(size: 8.5, weight: .heavy, design: .monospaced))
                         .foregroundStyle(p.isComic ? Comic.ink : .white)
@@ -880,7 +952,6 @@ struct PromptWidget: View {
                         .background(Capsule().fill(p.isComic ? Comic.yellow : p.accent))
                 }
             }
-            .help("Ubah dengan: deskctl config set-backend <herdr|tmux|terminal> <target>")
             Text(p.isComic ? "RIWAYAT" : "Riwayat")
                 .font(p.isComic ? Comic.title(12) : Theme.font(10, .bold))
                 .foregroundStyle(p.isComic ? Comic.ink : p.inkSoft)

@@ -349,6 +349,8 @@ mkdir -p ~/.claude/skills/deskwidgets && cp skills/deskwidgets/SKILL.md ~/.claud
 
 - `Notification` → `deskctl hook` records the permission prompt / question; the popup appears.
 - `Stop`, `UserPromptSubmit`, `PostToolUse` → `deskctl hook --clear` closes it when the session moves on.
+- The hook records the session's pane: answers go back to it, and `UserPromptSubmit` / `Notification` make it the
+  active PM session ([Several PM sessions](#several-pm-sessions)).
 
 Only the PM session may raise popups: an event is accepted when `DESKWIDGETS_ROLE=pm` is set in that session's
 environment, when its working directory is inside one of `pm.cwd`, or when `pm.acceptAllSessions` is `true`.
@@ -408,7 +410,8 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | Key | Default | Meaning |
 |---|---|---|
 | `terminal.backend` | detected: herdr → tmux → terminal (macOS) / clipboard | How the widgets reach the PM session |
-| `terminal.target` | empty | herdr pane/agent, tmux `session:window.pane`, or Terminal `""` / `"<window>:<tab>"` / `"/dev/ttys003"` |
+| `terminal.target` | empty | herdr pane/agent, tmux `session:window.pane`, or Terminal `""` / `"<window>:<tab>"` / `"/dev/ttys003"`. Fallback only: prompts go to the [active PM session](#several-pm-sessions) once one is recorded |
+| `terminal.follow` | `active` | `active`: the Prompt widget sends to the PM session you used last; `fixed`: always `terminal.target`. Answers to a popup or PM message go back to the pane that asked either way |
 | `terminal.app` | `Terminal` | `Terminal` or `iTerm2` (terminal backend) |
 | `terminal.herdrPath`, `terminal.herdrSocket`, `terminal.tmuxPath` | auto | Binary/socket overrides |
 | `widgets.enabled` | all except `emulator` | Active widgets; the desktop app opens one window for each |
@@ -445,6 +448,28 @@ Text is never put through a shell: tmux gets it on stdin, AppleScript as an `arg
 argument. Multiline prompts are sent as a bracketed paste so newlines do not submit early. Images are sent as
 `[gambar] /path/to/file.png` lines; Claude Code reads the file. When the backend cannot read the screen, the PM sends
 its answer with `deskctl reply "<text>" --item <id>` (the skill tells it to).
+
+### Several PM sessions
+
+You can run several PM sessions (Claude Code) at once, each in its own herdr or tmux pane. Every `deskctl` call made
+from such a session knows its pane from the environment (`HERDR_PANE_ID`, or `TMUX_PANE`), and DeskWidgets uses it
+so an answer always goes back to the session that asked:
+
+- `deskctl hook`, `notify`, `reply` and the `audit` commands record that **origin pane** (and the herdr tab name) in
+  what they write (`pm-hook-event.json`, `pm-messages.json`, the task history).
+- Answering a PM popup, a choice button or a PM message sends the text to the origin pane, not to
+  `terminal.target`. If that pane has been closed, text goes to the active session instead and the widget says so;
+  key presses (Enter, arrows, Esc) are never redirected to another session.
+- The **active session** is the pane that last sent a `UserPromptSubmit` or `Notification` hook or a `deskctl
+  notify`, i.e. the session you used last. `pm-sessions.json` lists the sessions (newest first, closed panes dropped);
+  `deskctl sessions` prints them and where a new prompt goes, `deskctl sessions prune` drops closed panes.
+- The Prompt widget sends to the active session and shows its tab name (`→ widget`); click it to pick another
+  session or go back to "follow the active session". A reply inside a conversation goes to the pane of its first
+  prompt. `terminal.target` is used only until a session is recorded, or always with
+  `deskctl config set terminal.follow fixed`.
+- Popups of different sessions never mix: one popup per pane, the newest is shown with its tab name, the others
+  wait. With a backend that reads the screen (herdr, tmux), the active session's screen is read and the hooks of
+  the other sessions raise their popups.
 
 ## Agents waiting for you
 

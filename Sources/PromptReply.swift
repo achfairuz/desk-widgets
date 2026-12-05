@@ -182,6 +182,10 @@ final class PromptReplyWatcher {
         var promptSeen = false
         var blocks: [String] = []
         var lastChange = Date()
+        /// Pane tujuan prompt (sesi PM yang dipantau); nil = backend widget saat ini.
+        var backend: TerminalBackend? = nil
+        /// Pane sesi PM tujuan (nil = terminal.target): `deskctl reply` dari pane lain bukan jawaban prompt ini.
+        var pane: String? = nil
     }
 
     static let timeout: TimeInterval = 30 * 60
@@ -199,9 +203,9 @@ final class PromptReplyWatcher {
 
     var isWatching: Bool { job != nil }
 
-    func watch(entryID: UUID, message: String, item: String?) {
+    func watch(entryID: UUID, message: String, item: String?, backend: TerminalBackend? = nil, pane: String? = nil) {
         if let old = job { finish(old, state: old.blocks.isEmpty ? "terlewat" : "diterima", notify: false) }
-        job = Job(entryID: entryID, message: message, item: item)
+        job = Job(entryID: entryID, message: message, item: item, backend: backend, pane: pane)
         store?.updateEntry(entryID) { $0.replyState = "menunggu" }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
         timer?.invalidate()
@@ -231,7 +235,8 @@ final class PromptReplyWatcher {
             finish(done, state: "diterima", notify: true)
             return
         }
-        let backend = store.backend, fakePath = fakeScreenPath, fakeSt = fakeStatus
+        // Baca pane yang menerima prompt ini, bukan sesi aktif saat ini.
+        let backend = j.backend ?? store.backend, fakePath = fakeScreenPath, fakeSt = fakeStatus
         guard backend.canRead || fakePath != nil else { return }      // tunggu `deskctl reply`
         inFlight = true
         DispatchQueue.global(qos: .utility).async {
@@ -250,11 +255,14 @@ final class PromptReplyWatcher {
 
     private var consumed: Set<String> = []
 
-    /// Pesan `deskctl reply` yang datang setelah prompt terkirim (item sama, atau tanpa item).
+    /// Pesan `deskctl reply` yang datang setelah prompt terkirim (item sama, atau tanpa item; dari pane yang sama
+    /// kalau keduanya tahu pane-nya — balasan sesi PM lain tidak dianggap jawaban prompt ini).
     private func deskctlReply(for j: Job) -> PMMessage? {
-        PMMessageStore.shared.messages.reversed().first { m in
+        let pane = j.pane
+        return PMMessageStore.shared.messages.reversed().first { m in
             m.kind == "reply" && !consumed.contains(m.id) && m.at >= j.started.addingTimeInterval(-2)
                 && (m.item == nil || m.item == j.item)
+                && (pane == nil || m.origin == nil || m.origin?.pane == pane)
         }
     }
 

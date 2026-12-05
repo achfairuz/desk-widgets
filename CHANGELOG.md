@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Replies go back to the PM session that asked
+
+- Fix: with several PM sessions (Claude Code in different herdr/tmux panes), every reply from the widgets went to the
+  single `terminal.target`, so an answer to a question from one tab could land in another tab.
+- `deskctl hook`, `notify`, `reply` and the `audit` commands record the origin pane (`HERDR_PANE_ID`, or
+  `TMUX_PANE`) and the herdr tab name in what they write. Answers to a PM popup, choice buttons and replies to a PM
+  message go to that pane. A closed origin pane: text falls back to the active session with a note in the widget;
+  key presses are never redirected.
+- New `pm-sessions.json`: the PM sessions that sent a `UserPromptSubmit` / `Notification` hook or a `notify`, newest
+  (= active) first, closed panes dropped. `deskctl sessions [--json]`, `deskctl sessions prune`.
+- Prompt widget (macOS app): sends to the active session by default and shows its tab (`→ widget`), with a small
+  picker for another session. Replies in a conversation go to the pane of its first prompt (`pane`/`tab` in
+  `prompt-history.json`).
+- New config key `terminal.follow` = `active` (default) | `fixed`; `terminal.target` is now the fallback until a
+  session is recorded, or the pinned target with `fixed`.
+- PM popup: one per pane (`pm-hook-event.json` keeps the newest event at the top level for older readers, plus
+  `events`), shows the tab name and how many other sessions wait. With a screen-reading backend the active session's
+  screen is read and other sessions' hooks raise their popups.
+- Web UI server: `POST /api/prompt` routes the same way (optional `pane`), `/api/dialog/answer` answers the origin
+  pane, `/api/state` has `sessions`; web UI actions never take the server's own pane as their origin.
+- `DeskWidgets --selftest routing`; Python tests in `tests/test_routing.py`.
+
 ### Dynamic Island (native macOS app)
 
 - Redesign so it looks like part of the hardware: pure black, no outline in any theme (the Comic yellow outline and

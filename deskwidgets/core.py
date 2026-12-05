@@ -441,6 +441,9 @@ def eff(c):
         "backend": (t.get("backend") or "herdr").lower(),
         "target": t.get("target") or "",
         "app": t.get("app") or "Terminal",
+        # terminal.follow: "active" (default) = the Prompt widget sends to the PM session used last
+        # (pm-sessions.json); "fixed" = always terminal.target. Answers to a popup/message go to its own pane.
+        "follow": "fixed" if str(t.get("follow") or "").strip().lower() == "fixed" else "active",
         "widgets": [norm_widget(x) for x in w] if isinstance(w, list) else (list(WIDGETS) if legacy else list(NEW_WIDGETS)),
         "prefix": p.get("prefix", DEFAULT_PREFIX),
         "templates": p.get("templates") if isinstance(p.get("templates"), list) else DEFAULT_TEMPLATES,
@@ -812,6 +815,9 @@ def add_history(it, kind, note="", **extra):
     if note:
         e["note"] = note
     e.update({k: v for k, v in extra.items() if v not in (None, "")})
+    # The PM session (pane) that changed the task, so a question about it can go back there.
+    for k, v in origin_tag().items():
+        e.setdefault(k, v)
     h.append(e)
     it["history"] = h
 
@@ -1522,7 +1528,7 @@ def _append_message(m):
         write_atomic(messages_path(), d)
 
 
-def notify(title, body="", item="", url=""):
+def notify(title, body="", item="", url="", env_origin=True):
     res = Result()
     if not title:
         raise DeskError("pakai: deskctl notify \"<judul>\" \"<isi>\" [--item <id>] [--url <link>]", 2)
@@ -1532,6 +1538,17 @@ def notify(title, body="", item="", url=""):
         m["item"] = item
     if url:
         m["url"] = url
+    o = origin_from_env() if env_origin else None
+    if o:
+        # The session that sent the news becomes the active one; a reply to this message goes back to its pane.
+        try:
+            sess = session_touch(o, "notify")
+        except Exception:
+            sess = None
+        m.update({"pane": o["pane"], "paneBackend": o["backend"]})
+        tab = (sess or {}).get("tab") or _known_tab(o)
+        if tab:
+            m["tab"] = tab
     _append_message(m)
     res.say("kabar PM terkirim ke widget: %s%s (id %s)" % (title, (" #" + item) if item else "", m["id"]))
     note_autolog("PM: " + _clip(title, 80) + ((" (#%s)" % item) if item else ""))
@@ -1539,7 +1556,7 @@ def notify(title, body="", item="", url=""):
     return res
 
 
-def reply(body, item=""):
+def reply(body, item="", env_origin=True):
     res = Result()
     if not body:
         raise DeskError("pakai: deskctl reply \"<teks>\" [--item <id>]", 2)
@@ -1547,6 +1564,8 @@ def reply(body, item=""):
     m = {"id": uuid.uuid4().hex[:12], "at": now_iso(), "kind": "reply", "title": "Balasan PM", "body": body}
     if item:
         m["item"] = item
+    if env_origin:
+        m.update(origin_tag())
     _append_message(m)
     res.say("balasan PM terkirim ke widget%s (id %s)" % ((" #" + item) if item else "", m["id"]))
     res.data["message"] = m
@@ -1709,6 +1728,282 @@ def notes_save(day, text, baseline=None):
 
 
 # ---------------------------------------------------------------------------------------------------------
+# PM sessions (pm-sessions.json) and reply routing
+#
+# Several PM sessions (Claude Code) can run at once, each in its own herdr/tmux pane. Every deskctl call made from
+# such a session knows its pane from the environment (HERDR_PANE_ID, or TMUX_PANE). deskctl hook / notify / reply /
+# audit record that "origin pane" in what they write, so an answer goes back to the session that asked.
+# pm-sessions.json lists the panes that sent a UserPromptSubmit/Notification hook or a notify, newest first;
+# the first one is the "active" session (the one used last). Panes that no longer exist are dropped.
+
+SESSIONS_LIMIT = 20
+ROUTE_BACKENDS = ("herdr", "tmux")
+# False in `deskctl serve`: the server may itself run in a pane, which is not the origin of web UI actions.
+ORIGIN_FROM_ENV = True
+
+
+def sessions_path():
+    return path("pm-sessions.json")
+
+
+def origin_from_env(env=None):
+    """The pane this process runs in: {"backend","pane"[,"tabId","workspaceId"]}, or None outside herdr/tmux."""
+    if env is None:
+        if not ORIGIN_FROM_ENV:
+            return None
+        env = os.environ
+    p = str(env.get("HERDR_PANE_ID") or "").strip()
+    if p:
+        o = {"backend": "herdr", "pane": p}
+        for k, ek in (("tabId", "HERDR_TAB_ID"), ("workspaceId", "HERDR_WORKSPACE_ID")):
+            if str(env.get(ek) or "").strip():
+                o[k] = str(env[ek]).strip()
+        return o
+    p = str(env.get("TMUX_PANE") or "").strip()
+    if p:
+        return {"backend": "tmux", "pane": p}
+    return None
+
+
+def herdr_exe(c=None):
+    t = (c or {}).get("terminal") if isinstance((c or {}).get("terminal"), dict) else {}
+    home = os.path.expanduser("~")
+    return os.path.expanduser(t.get("herdrPath") or "") or _exe(
+        [home + "/.local/bin/herdr", "/opt/homebrew/bin/herdr", "/usr/local/bin/herdr"]) or shutil.which("herdr")
+
+
+def tmux_exe(c=None):
+    t = (c or {}).get("terminal") if isinstance((c or {}).get("terminal"), dict) else {}
+    return os.path.expanduser(t.get("tmuxPath") or "") or _exe(
+        ["/opt/homebrew/bin/tmux", "/usr/local/bin/tmux", "/usr/bin/tmux"]) or shutil.which("tmux")
+
+
+def _run_quiet(argv, timeout=3, env=None):
+    """(status, stdout, stderr); status None when the tool cannot be run at all."""
+    try:
+        e = dict(os.environ)
+        e["PATH"] = e.get("PATH", "") + os.pathsep + "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+        e.update(env or {})
+        p = subprocess.run(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL,
+                           timeout=timeout, env=e)
+        return p.returncode, p.stdout.decode("utf-8", "replace"), p.stderr.decode("utf-8", "replace")
+    except (OSError, subprocess.SubprocessError):
+        return None, "", ""
+
+
+def herdr_json(args, c=None):
+    """Run `herdr <args>`; (result dict, error code). (None, None) when herdr cannot be asked at all."""
+    exe = herdr_exe(c)
+    if not exe:
+        return None, None
+    t = (c or {}).get("terminal") if isinstance((c or {}).get("terminal"), dict) else {}
+    sock = os.path.expanduser(t.get("herdrSocket") or "")
+    st, out, err = _run_quiet([exe] + list(args), env={"HERDR_SOCKET_PATH": sock} if sock else None)
+    if st is None:
+        return None, None
+    for s in (out, err):
+        try:
+            obj = json.loads(s)
+        except ValueError:
+            continue
+        if isinstance(obj, dict) and isinstance(obj.get("error"), dict):
+            return None, str(obj["error"].get("code") or "error")
+        if isinstance(obj, dict) and st == 0:
+            return obj.get("result") if isinstance(obj.get("result"), dict) else {}, None
+    return None, ("error" if st != 0 else None)
+
+
+def pane_alive(backend, pane, c=None):
+    """True/False when the pane is known to exist / be gone; None when it cannot be checked."""
+    if not pane:
+        return False
+    if backend == "herdr":
+        r, code = herdr_json(["pane", "get", pane], c)
+        if r is not None:
+            return True
+        if code in ("pane_not_found", "not_found", "invalid_pane", "invalid_target"):
+            return False
+        return None
+    if backend == "tmux":
+        # DESKWIDGETS_DRY_RUN: tmux is not run (TmuxBackend only logs then), so the route does not depend on
+        # whether this machine has tmux installed or a tmux server running (e.g. a CI runner with neither).
+        if os.environ.get("DESKWIDGETS_DRY_RUN", "").strip().lower() in ("1", "true", "yes", "on"):
+            return None
+        exe = tmux_exe(c)
+        if not exe:
+            return None
+        st, out, err = _run_quiet([exe, "display-message", "-p", "-t", pane, "#{pane_id}"])
+        if st is None:
+            return None
+        return st == 0
+    return None
+
+
+def herdr_layout(c=None):
+    """{"panes": {pane_id: tab_id}, "tabs": {tab_id: label}, "workspaces": {ws_id: label}} or None."""
+    panes, _ = herdr_json(["pane", "list"], c)
+    if panes is None:
+        return None
+    tabs, _ = herdr_json(["tab", "list"], c)
+    wss, _ = herdr_json(["workspace", "list"], c)
+    out = {"panes": {}, "tabs": {}, "workspaces": {}}
+    for p in panes.get("panes") or []:
+        if isinstance(p, dict) and p.get("pane_id"):
+            out["panes"][p["pane_id"]] = p.get("tab_id") or ""
+    for t in (tabs or {}).get("tabs") or []:
+        if isinstance(t, dict) and t.get("tab_id"):
+            out["tabs"][t["tab_id"]] = str(t.get("label") or "")
+    for w in (wss or {}).get("workspaces") or []:
+        if isinstance(w, dict) and w.get("workspace_id"):
+            out["workspaces"][w["workspace_id"]] = str(w.get("label") or "")
+    return out
+
+
+def _tmux_label(pane, c=None):
+    exe = tmux_exe(c)
+    if not exe:
+        return ""
+    st, out, _ = _run_quiet([exe, "display-message", "-p", "-t", pane, "#{session_name}:#{window_name}"])
+    return out.strip() if st == 0 else ""
+
+
+def sessions_read():
+    d = load_or(sessions_path(), {})
+    ss = d.get("sessions") if isinstance(d, dict) and isinstance(d.get("sessions"), list) else []
+    return [s for s in ss if isinstance(s, dict) and s.get("pane") and s.get("backend") in ROUTE_BACKENDS]
+
+
+def session_label(s):
+    """Short name for the UI: the herdr tab label, else the pane id."""
+    if not isinstance(s, dict):
+        return ""
+    return str(s.get("tab") or s.get("pane") or "")
+
+
+def _known_tab(origin):
+    """The tab label already recorded for this pane (no herdr call)."""
+    for s in sessions_read():
+        if s.get("pane") == origin.get("pane") and s.get("backend") == origin.get("backend"):
+            return s.get("tab") or ""
+    return ""
+
+
+def origin_tag(env=None):
+    """Origin pane fields to store in a record ({} outside herdr/tmux): pane, backend, tab (if already known)."""
+    o = origin_from_env(env)
+    if not o:
+        return {}
+    t = {"pane": o["pane"], "paneBackend": o["backend"]}
+    tab = _known_tab(o)
+    if tab:
+        t["tab"] = tab
+    return t
+
+
+def session_touch(origin, event, cwd="", session_id="", c=None):
+    """Mark a PM session as the active one (newest first); refresh tab labels and drop panes that are gone."""
+    if not origin or not origin.get("pane") or origin.get("backend") not in ROUTE_BACKENDS:
+        return None
+    lay = herdr_layout(c) if origin["backend"] == "herdr" or any(
+        s.get("backend") == "herdr" for s in sessions_read()) else None
+    tlabel = _tmux_label(origin["pane"], c) if origin["backend"] == "tmux" else ""
+    with locked():
+        d = load_or(sessions_path(), {})
+        if not isinstance(d, dict):
+            d = {}
+        old = [s for s in (d.get("sessions") if isinstance(d.get("sessions"), list) else [])
+               if isinstance(s, dict) and s.get("pane") and s.get("backend") in ROUTE_BACKENDS]
+        prev = next((s for s in old if s["pane"] == origin["pane"] and s["backend"] == origin["backend"]), {})
+        e = dict(prev)
+        e.update({"pane": origin["pane"], "backend": origin["backend"], "at": now_iso(), "event": event or ""})
+        for k in ("tabId", "workspaceId"):
+            if origin.get(k):
+                e[k] = origin[k]
+        if cwd:
+            e["cwd"] = cwd
+        if session_id:
+            e["session"] = session_id
+        if tlabel:
+            e["tab"] = tlabel
+        rest = [s for s in old if s is not prev]
+        out = []
+        for s in [e] + rest:
+            if s["backend"] == "herdr" and lay is not None and s["pane"] in lay["panes"]:
+                s = dict(s)
+                tid = lay["panes"][s["pane"]] or s.get("tabId") or ""
+                if tid:
+                    s["tabId"] = tid
+                    if lay["tabs"].get(tid):
+                        s["tab"] = lay["tabs"][tid]
+                wid = s.get("workspaceId") or (tid.split(":")[0] if ":" in tid else "")
+                if wid and lay["workspaces"].get(wid):
+                    s["workspaceId"] = wid
+                    s["workspace"] = lay["workspaces"][wid]
+            elif s["backend"] == "herdr" and lay is not None and s is not e:
+                continue                                       # pane closed
+            out.append(s)
+        d["sessions"] = out[:SESSIONS_LIMIT]
+        write_atomic(sessions_path(), d)
+    return out[0] if out else e
+
+
+def sessions_prune(c=None, alive=None):
+    """Drop sessions whose pane is gone (herdr pane list / tmux). Returns the remaining list."""
+    alive = alive or (lambda b, p: pane_alive(b, p, c))
+    ss = sessions_read()
+    gone = [s for s in ss if alive(s["backend"], s["pane"]) is False]
+    if not gone:
+        return ss
+    with locked():
+        d = load_or(sessions_path(), {})
+        cur = d.get("sessions") if isinstance(d, dict) and isinstance(d.get("sessions"), list) else []
+        keys = set((s["backend"], s["pane"]) for s in gone)
+        d = d if isinstance(d, dict) else {}
+        d["sessions"] = [s for s in cur if isinstance(s, dict) and (s.get("backend"), s.get("pane")) not in keys]
+        write_atomic(sessions_path(), d)
+    return [s for s in ss if (s["backend"], s["pane"]) not in keys]
+
+
+def route(c=None, origin=None, pick=None, alive=None):
+    """Where to send text. Returns {"backend","target","source","tab","note"}.
+
+    source: "origin" (the pane that asked: popup / message / prompt reply), "picked" (session chosen in the
+    Prompt widget), "active" (PM session used last), "fixed" (terminal.follow = fixed) or "config"
+    (terminal.target, nothing recorded yet). `note` explains a fallback (origin pane gone).
+    """
+    c = c if c is not None else load_config()
+    e = eff(c)
+    alive = alive or (lambda b, p: pane_alive(b, p, c))
+    note = None
+    if isinstance(origin, dict) and origin.get("pane"):
+        ob = origin.get("backend") or origin.get("paneBackend") or "herdr"
+        if ob in ROUTE_BACKENDS:
+            if alive(ob, origin["pane"]) is not False:
+                return {"backend": ob, "target": origin["pane"], "source": "origin",
+                        "tab": origin.get("tab") or "", "note": None}
+            note = "pane asal %s sudah tidak ada" % (
+                ("%s (%s)" % (origin["tab"], origin["pane"])) if origin.get("tab") else origin["pane"])
+    ss = sessions_read()
+    cands = []
+    if pick:
+        cands += [("picked", s) for s in ss if s["pane"] == pick]
+    if e["follow"] != "fixed" or not e["target"]:
+        cands += [("active", s) for s in ss if s["pane"] != pick]
+    for src, s in cands:
+        if alive(s["backend"], s["pane"]) is False:
+            continue
+        r = {"backend": s["backend"], "target": s["pane"], "source": src, "tab": session_label(s), "note": None}
+        if note:
+            r["note"] = "%s — dikirim ke sesi aktif %s" % (note, session_label(s))
+        return r
+    r = {"backend": e["backend"], "target": e["target"], "source": "fixed" if e["follow"] == "fixed" else "config",
+         "tab": "", "note": None}
+    if note:
+        r["note"] = "%s — dikirim ke terminal.target %s" % (note, e["target"] or "(kosong)")
+    return r
+
+
+# ---------------------------------------------------------------------------------------------------------
 # Hook (Claude Code) → pm-hook-event.json
 
 HOOK_MAX_AGE = 30 * 60
@@ -1735,12 +2030,51 @@ def _inside(child, parent):
     return c == p or c.startswith(p + os.sep) or c.startswith(p + "/")
 
 
+HOOK_EVENTS_LIMIT = 10
+# Hook events that make a session the active one (the user just typed in it, or it waits for the user).
+ACTIVE_EVENTS = ("UserPromptSubmit", "Notification")
+
+
+def hook_events(obj=None):
+    """Open hook events, oldest first. pm-hook-event.json holds the newest event at the top level (the format
+    older readers know) plus "events": one per session/pane, so popups of several PM sessions never mix."""
+    if obj is None:
+        obj = load_or(hook_event_path(), None)
+    if not isinstance(obj, dict):
+        return []
+    evs = obj.get("events")
+    if isinstance(evs, list):
+        return [e for e in evs if isinstance(e, dict) and e.get("id")]
+    return [obj] if obj.get("id") else []
+
+
+def _hook_write(events):
+    events = events[-HOOK_EVENTS_LIMIT:]
+    if not events:
+        with contextlib.suppress(OSError):
+            os.remove(hook_event_path())
+        return
+    top = dict(events[-1])
+    top["events"] = events
+    write_atomic(hook_event_path(), top)
+
+
+def _hook_matches(e, sid, pane):
+    """A clear from session `sid` / pane `pane` closes this event?"""
+    if sid and e.get("session"):
+        return e["session"] == sid
+    if pane and e.get("pane"):
+        return e["pane"] == pane
+    return True
+
+
 def hook(raw, clear=False, env=None, cwd=None):
     """Handle one Claude Code hook event (JSON text). Never raises; prints nothing."""
     env = os.environ if env is None else env
     ensure_dir()
     ev = hook_event_path()
-    if clear and not os.path.exists(ev):
+    origin = origin_from_env(env)
+    if clear and not os.path.exists(ev) and not origin:
         return
     try:
         h = json.loads(raw) if raw and raw.strip() else {}
@@ -1752,9 +2086,10 @@ def hook(raw, clear=False, env=None, cwd=None):
     # Only the PM session: env DESKWIDGETS_ROLE (pm = yes, anything else = no), or cwd inside config pm.cwd,
     # or pm.acceptAllSessions = true.
     try:
-        pm = eff(load_config())["pm"]
+        c = load_config()
+        pm = eff(c)["pm"]
     except DeskError:
-        pm = {}
+        c, pm = {}, {}
     role = env.get("DESKWIDGETS_ROLE", "").strip().lower()
     cwds = [os.path.realpath(os.path.expanduser(x)) for x in (pm.get("cwd") or []) if isinstance(x, str) and x]
     rc = os.path.realpath(cwd)
@@ -1768,15 +2103,22 @@ def hook(raw, clear=False, env=None, cwd=None):
     if not ok:
         _hook_log("abaikan %s dari %s (bukan sesi PM)" % (event or "?", cwd))
         return
-    if clear or (event and event != "Notification"):
+    sid = h.get("session_id") or ""
+    sess = None
+    if origin and event in ACTIVE_EVENTS:
         try:
-            cur = load(ev)
-            sid = h.get("session_id")
-            if not sid or not cur.get("session") or cur.get("session") == sid:
-                os.remove(ev)
-                _hook_log("tutup popup (%s)" % (event or "clear"))
-        except (OSError, ValueError, AttributeError):
-            pass
+            sess = session_touch(origin, event, cwd, sid, c)
+        except Exception as e:  # never disturb the session
+            _hook_log("sesi PM tidak tercatat: %s" % e)
+    if clear or (event and event != "Notification"):
+        if not os.path.exists(ev):
+            return
+        with locked():
+            evs = hook_events()
+            keep = [e for e in evs if not _hook_matches(e, sid, origin and origin["pane"])]
+            if len(keep) != len(evs):
+                _hook_write(keep)
+                _hook_log("tutup popup (%s)%s" % (event or "clear", (" pane " + origin["pane"]) if origin else ""))
         return
     msg = str(h.get("message") or "")
     typ = h.get("notification_type") or ""
@@ -1784,14 +2126,50 @@ def hook(raw, clear=False, env=None, cwd=None):
         l = msg.lower()
         typ = "permission_prompt" if "permission" in l else ("idle_prompt" if "waiting for your input" in l else "other")
     e = {"id": uuid.uuid4().hex[:12], "at": now_iso(), "type": typ, "message": msg, "cwd": cwd}
-    if h.get("session_id"):
-        e["session"] = h["session_id"]
-    write_atomic(ev, e)
-    _hook_log("popup %s: %s" % (typ, msg[:80]))
+    if sid:
+        e["session"] = sid
+    if origin:
+        e["pane"] = origin["pane"]
+        e["paneBackend"] = origin["backend"]
+        tab = (sess or {}).get("tab") or _known_tab(origin)
+        if tab:
+            e["tab"] = tab
+    with locked():
+        evs = [x for x in hook_events() if not (
+            (sid and x.get("session") == sid) or (origin and x.get("pane") == origin["pane"])
+            or (not sid and not origin and not x.get("session") and not x.get("pane")))]
+        _hook_write(evs + [e])
+    _hook_log("popup %s%s: %s" % (typ, (" pane " + origin["pane"]) if origin else "", msg[:80]))
+
+
+def hook_origin(d):
+    """Origin of a hook event / dialog / message for route(): {"backend","pane","tab"} or None."""
+    if not isinstance(d, dict) or not d.get("pane"):
+        return None
+    return {"backend": d.get("paneBackend") or "herdr", "pane": d["pane"], "tab": d.get("tab") or ""}
+
+
+def _hook_dialog_from(obj, can_send_keys, pending=0):
+    at = parse_iso(obj.get("at"))
+    if not at or (datetime.datetime.now().astimezone() - at).total_seconds() >= HOOK_MAX_AGE:
+        return None
+    typ = obj.get("type") or ""
+    msg = obj.get("message") or ""
+    where = os.path.basename(str(obj.get("cwd") or "").rstrip("/\\")) or None
+    extra = {"pane": obj.get("pane") or None, "tab": obj.get("tab") or None, "pending": pending}
+    if typ == "permission_prompt" or "permission" in msg.lower():
+        return dict({"id": obj["id"], "kind": "permission", "title": where, "question": msg or None,
+                     "options": [{"id": "allow", "label": "allow"}] if can_send_keys else [],
+                     "canCancel": bool(can_send_keys), "canReply": False,
+                     "answerInTerminal": not can_send_keys, "at": obj.get("at")}, **extra)
+    return dict({"id": obj["id"], "kind": "question", "title": where, "question": msg or None,
+                 "options": [], "canCancel": bool(can_send_keys), "canReply": True,
+                 "answerInTerminal": False, "at": obj.get("at")}, **extra)
 
 
 def hook_dialog(can_send_keys, can_read=False):
-    """The PM popup from the latest hook event (same rules as PMDialogWatcher.dialog(fromHook:)), or None."""
+    """The PM popup from the newest open hook event (same rules as PMDialogWatcher.dialog(fromHook:)), or None.
+    The dialog carries its pane/tab; "pending" counts the other sessions still waiting."""
     try:
         c = load_config()
     except DeskError:
@@ -1800,31 +2178,21 @@ def hook_dialog(can_send_keys, can_read=False):
     if mode == "off":
         return None
     # The web UI does not parse the terminal screen, so hook events are shown on every backend unless "off".
-    obj = load_or(hook_event_path(), None)
-    if not isinstance(obj, dict) or not obj.get("id"):
+    evs = hook_events()
+    live = [d for d in (_hook_dialog_from(e, can_send_keys) for e in evs) if d]
+    if not live:
         return None
-    at = parse_iso(obj.get("at"))
-    if not at or (datetime.datetime.now().astimezone() - at).total_seconds() >= HOOK_MAX_AGE:
-        return None
-    typ = obj.get("type") or ""
-    msg = obj.get("message") or ""
-    where = os.path.basename(str(obj.get("cwd") or "").rstrip("/\\")) or None
-    if typ == "permission_prompt" or "permission" in msg.lower():
-        return {"id": obj["id"], "kind": "permission", "title": where, "question": msg or None,
-                "options": [{"id": "allow", "label": "allow"}] if can_send_keys else [],
-                "canCancel": bool(can_send_keys), "canReply": False,
-                "answerInTerminal": not can_send_keys, "at": obj.get("at")}
-    return {"id": obj["id"], "kind": "question", "title": where, "question": msg or None,
-            "options": [], "canCancel": bool(can_send_keys), "canReply": True,
-            "answerInTerminal": False, "at": obj.get("at")}
+    d = live[-1]
+    d["pending"] = len(live) - 1
+    return d
 
 
 def hook_clear(event_id):
     with locked():
-        obj = load_or(hook_event_path(), None)
-        if isinstance(obj, dict) and obj.get("id") == event_id:
-            with contextlib.suppress(OSError):
-                os.remove(hook_event_path())
+        evs = hook_events()
+        keep = [e for e in evs if e.get("id") != event_id]
+        if len(keep) != len(evs):
+            _hook_write(keep)
             return True
     return False
 
@@ -1923,9 +2291,15 @@ def history_read():
     return [e for e in d if isinstance(e, dict) and e.get("id")][:HISTORY_LIMIT] if isinstance(d, list) else []
 
 
-def history_add(item, text, status, error=None, images=(), parent=None):
-    """Insert a PromptHistoryEntry exactly like the app encodes it (UUID, ISO 8601 UTC)."""
+def history_add(item, text, status, error=None, images=(), parent=None, pane=None, pane_backend=None, tab=None):
+    """Insert a PromptHistoryEntry exactly like the app encodes it (UUID, ISO 8601 UTC). `pane` = the PM session
+    the prompt went to (replies in the same conversation go back there)."""
     e = {"id": str(uuid.uuid4()).upper(), "date": utc_iso(), "text": text, "status": status}
+    if pane:
+        e["pane"] = pane
+        e["paneBackend"] = pane_backend or "herdr"
+        if tab:
+            e["tab"] = tab
     if item:
         e["item"] = item
     if error:

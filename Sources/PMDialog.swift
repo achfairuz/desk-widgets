@@ -4,12 +4,15 @@ import UserNotifications
 
 // MARK: - Dialog PM (pertanyaan pilihan / izin) → popup modal
 //
-// Hanya sesi PM (config.json terminal.target). Dua sumber:
-// 1. Layar (backend yang bisa membaca: herdr, tmux). Tiap 2,5 dtk status + 40 baris terakhir (hanya baca). Kalau layar
+// Hanya sesi PM. Tiap popup tahu pane asalnya (PMDialog.origin) dan dijawab ke pane itu, bukan ke terminal.target;
+// popup dari beberapa sesi tidak dicampur (satu popup per pane, yang terbaru tampil dulu). Dua sumber:
+// 1. Layar sesi PM aktif (PMSessionStore; tanpa sesi tercatat: terminal.target), backend yang bisa membaca (herdr,
+//    tmux). Tiap 2,5 dtk status + 40 baris terakhir (hanya baca). Kalau layar
 //    PM menampilkan dialog Claude Code — pertanyaan pilihan (AskUserQuestion) atau izin ("Do you want to proceed?") —
 //    muncul panel mengambang dengan pertanyaan + opsi sebagai tombol. Panel hilang begitu dialog dijawab (dari mana pun).
-// 2. Hook Claude Code (`deskctl hook`, event Notification → AppPaths.support/pm-hook-event.json), dipakai saat backend
-//    tidak bisa membaca layar (Terminal.app/iTerm2), atau selalu bila config `pm.hookPopups` = "always".
+// 2. Hook Claude Code (`deskctl hook`, event Notification → AppPaths.support/pm-hook-event.json, satu event per
+//    sesi/pane di "events"), dipakai saat backend tidak bisa membaca layar (Terminal.app/iTerm2), untuk sesi PM lain
+//    selain yang layarnya dibaca, atau selalu bila config `pm.hookPopups` = "always".
 //    Stop / UserPromptSubmit / PostToolUse menghapus event itu (dialog sudah selesai).
 // Menjawab hanya lewat klik pengguna: tombol yang SAMA seperti keyboard (panah + Enter, Esc, teks untuk
 // "Type something") dikirim lewat backend terminal. Tidak pernah otomatis. Backend yang tidak bisa mengirim tombol
@@ -38,8 +41,12 @@ struct PMDialog: Equatable {
     var hookID: String? = nil
     /// Teks pengganti saat tidak bisa dijawab dari popup.
     var note: String? = nil
+    /// Pane sesi PM yang bertanya; jawaban dikirim ke sana. nil = terminal.target.
+    var origin: PaneOrigin? = nil
 
-    var signature: String { hookID.map { "hook:" + $0 } ?? ([question] + tabs + options.map(\.label)).joined(separator: "|") }
+    var signature: String {
+        (origin.map { $0.pane + "|" } ?? "") + (hookID.map { "hook:" + $0 } ?? ([question] + tabs + options.map(\.label)).joined(separator: "|"))
+    }
     var hasOther: Bool { options.contains(where: \.isOther) }
     /// Bisa dijawab dari popup (multi-select tidak: perlu centang beberapa opsi di terminal).
     var answerable: Bool { !multiSelect && !options.isEmpty }
@@ -154,6 +161,8 @@ final class PMDialogWatcher: ObservableObject {
 
     @Published private(set) var dialog: PMDialog?
     @Published private(set) var sendState: SendState = .idle
+    /// Popup sesi PM lain yang masih menunggu (ditampilkan setelah yang ini dijawab).
+    @Published private(set) var othersWaiting = 0
     weak var prompt: PromptStore?
     var openHerdr: () -> Void = {}
 
@@ -162,15 +171,22 @@ final class PMDialogWatcher: ObservableObject {
     var targetOverride: String?
     var dryRunSend = false
 
-    var backend: TerminalBackend {
+    /// Sesi yang layarnya dibaca: sesi PM aktif (atau terminal.target bila belum ada / follow = fixed).
+    var screenRoute: PMRoute {
         if let t = targetOverride {
             var c = AppConfig.shared.value
             c.target = t
-            return Backends.current(c)
+            return PMRoute(backend: Backends.current(c), source: .config, pane: nil, paneBackend: nil, tab: nil, note: nil)
         }
-        return Backends.current()
+        return PMSessionStore.shared.preview()
     }
+    var backend: TerminalBackend { screenRoute.backend }
     var target: String { backend.label }
+    /// Label kecil di popup: tab/pane asal dialog yang tampil.
+    var targetLabel: String {
+        if let o = dialog?.origin { return "tab \(o.label)" }
+        return target
+    }
 
     private var timer: Timer?
     private var inFlight = false
@@ -182,6 +198,7 @@ final class PMDialogWatcher: ObservableObject {
 
     func start() {
         guard timer == nil else { return }
+        PMSessionStore.shared.start()
         timer = Timer.scheduledTimer(withTimeInterval: 2.5, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.poll() }
         }
@@ -198,8 +215,10 @@ final class PMDialogWatcher: ObservableObject {
         guard !inFlight else { return }
         inFlight = true
         tick += 1
-        let backend = backend, fake = fakeScreenPath, every = tick % 4 == 0
-        let hook = hookDialog(canRead: backend.canRead || fake != nil, canSendKeys: backend.canSendKeys)
+        let route = screenRoute, backend = route.backend, fake = fakeScreenPath, every = tick % 4 == 0
+        let screenOrigin: PaneOrigin? = route.isSession ? route.pane.map { PaneOrigin(pane: $0, backend: route.paneBackend ?? .herdr, tab: route.tab) } : nil
+        let watched = screenOrigin?.pane ?? (backend.kind == .herdr ? backend.target : nil)
+        let hook = hookDialog(canRead: backend.canRead || fake != nil, canSendKeys: backend.canSendKeys, watchedPane: watched)
         guard backend.canRead || fake != nil else {
             inFlight = false
             update(hook, screenRead: true)
@@ -216,7 +235,8 @@ final class PMDialogWatcher: ObservableObject {
             } else {
                 screen = try? backend.read(.bottom(40)).get()
             }
-            let d = screen.flatMap(PMDialogParser.parse)
+            var d = screen.flatMap(PMDialogParser.parse)
+            d?.origin = screenOrigin
             Task { @MainActor in
                 self.inFlight = false
                 self.update(d ?? hook, screenRead: screen != nil || hook != nil)
@@ -226,17 +246,42 @@ final class PMDialogWatcher: ObservableObject {
 
     // MARK: Event hook Claude Code
 
-    static var hookEventURL: URL { AppPaths.support.appendingPathComponent("pm-hook-event.json") }
+    nonisolated static var hookEventURL: URL { AppPaths.support.appendingPathComponent("pm-hook-event.json") }
     /// Event hook lebih tua dari ini diabaikan (sesi mungkin sudah ditutup).
     static let hookMaxAge: TimeInterval = 30 * 60
 
+    /// Event hook yang masih terbuka, terlama dulu (format baru: "events"; format lama: satu event di level atas).
+    nonisolated static func hookEvents(_ obj: [String: Any]?) -> [[String: Any]] {
+        guard let obj else { return [] }
+        if let evs = obj["events"] as? [[String: Any]] { return evs.filter { $0["id"] is String } }
+        return obj["id"] is String ? [obj] : []
+    }
+
+    static func readHookEvents() -> [[String: Any]] {
+        guard let data = try? Data(contentsOf: hookEventURL) else { return [] }
+        return hookEvents((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])
+    }
+
     /// Popup dari event hook terbaru (`deskctl hook`); nil kalau tidak ada / tidak dipakai untuk backend ini.
-    func hookDialog(canRead: Bool, canSendKeys: Bool) -> PMDialog? {
+    /// Mode "auto" dengan backend yang membaca layar: hanya event dari pane LAIN (sesi PM yang layarnya tidak dibaca).
+    func hookDialog(canRead: Bool, canSendKeys: Bool, watchedPane: String? = nil) -> PMDialog? {
         let mode = (AppConfig.shared.raw()["pm"] as? [String: Any])?["hookPopups"] as? String ?? "auto"
-        if mode == "off" || (canRead && mode != "always") { return nil }
-        guard let data = try? Data(contentsOf: Self.hookEventURL),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
-        return Self.dialog(fromHook: obj, canSendKeys: canSendKeys)
+        let r = Self.pickHook(Self.readHookEvents(), mode: mode, canRead: canRead, canSendKeys: canSendKeys, watchedPane: watchedPane)
+        othersWaiting = r.others
+        return r.dialog
+    }
+
+    /// Event terbaru yang ditampilkan + jumlah sesi lain yang juga menunggu.
+    static func pickHook(_ events: [[String: Any]], mode: String, canRead: Bool, canSendKeys: Bool, watchedPane: String?,
+                         now: Date = Date()) -> (dialog: PMDialog?, others: Int) {
+        if mode == "off" { return (nil, 0) }
+        let shown = events.filter { e in
+            if !canRead || mode == "always" { return true }
+            guard let pane = e["pane"] as? String, !pane.isEmpty else { return false }
+            return pane != watchedPane
+        }
+        let ds = shown.compactMap { dialog(fromHook: $0, canSendKeys: canSendKeys, now: now) }
+        return (ds.last, max(0, ds.count - 1))
     }
 
     static func dialog(fromHook obj: [String: Any], canSendKeys: Bool, now: Date = Date()) -> PMDialog? {
@@ -245,23 +290,42 @@ final class PMDialogWatcher: ObservableObject {
         let type = obj["type"] as? String ?? ""
         let msg = (obj["message"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let where_ = (obj["cwd"] as? String).map { ($0 as NSString).lastPathComponent }
+        let origin = PaneOrigin(obj)
+        // Pane asal diketahui → selalu herdr/tmux, jadi tombol bisa dikirim ke pane itu.
+        let keys = canSendKeys || origin != nil
         if type == "permission_prompt" || (msg?.lowercased().contains("permission") ?? false) {
-            let opts = canSendKeys ? [PMDialog.Option(number: 1, label: "Ya, izinkan", detail: "Enter — pilihan pertama di terminal", isOther: false)] : []
+            let opts = keys ? [PMDialog.Option(number: 1, label: "Ya, izinkan", detail: "Enter — pilihan pertama di terminal", isOther: false)] : []
             return PMDialog(kind: .permission, tabs: [], title: where_, body: [], question: msg ?? "PM minta izin",
                             options: opts, cursor: 1, multiSelect: false, source: .hook, hookID: id,
-                            note: canSendKeys ? nil : "Jawab izin ini di jendela terminal PM.")
+                            note: keys ? nil : "Jawab izin ini di jendela terminal PM.", origin: origin)
         }
         // Menunggu input (idle_prompt, elicitation, dll.): bisa dibalas dengan teks.
         let reply = PMDialog.Option(number: 99, label: "Balas", detail: "", isOther: true)
         return PMDialog(kind: .question, tabs: [], title: where_, body: [], question: msg ?? "PM menunggu jawabanmu",
-                        options: [reply], cursor: 1, multiSelect: false, source: .hook, hookID: id)
+                        options: [reply], cursor: 1, multiSelect: false, source: .hook, hookID: id, origin: origin)
     }
 
-    /// Event hook selesai dijawab dari popup: hapus supaya tidak muncul lagi.
+    /// Event hook selesai dijawab dari popup: hapus event itu saja (popup sesi lain tetap ada).
     private func clearHook(_ id: String?) {
-        guard let id, let data = try? Data(contentsOf: Self.hookEventURL),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any], obj["id"] as? String == id else { return }
-        try? FileManager.default.removeItem(at: Self.hookEventURL)
+        guard let id else { return }
+        Self.removeHookEvent(id)
+    }
+
+    /// Hapus satu event dari pm-hook-event.json (kunci yang sama dengan deskctl: .deskctl.lock).
+    @discardableResult
+    nonisolated static func removeHookEvent(_ id: String, url: URL = hookEventURL) -> Bool {
+        DeskLock.with {
+            guard let data = try? Data(contentsOf: url) else { return false }
+            let evs = hookEvents((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])
+            let keep = evs.filter { $0["id"] as? String != id }
+            guard keep.count != evs.count else { return false }
+            guard var top = keep.last else { try? FileManager.default.removeItem(at: url); return true }
+            top["events"] = keep
+            if let out = try? JSONSerialization.data(withJSONObject: top, options: [.prettyPrinted, .sortedKeys]) {
+                try? out.write(to: url, options: .atomic)
+            }
+            return true
+        }
     }
 
     private func update(_ d: PMDialog?, screenRead: Bool) {
@@ -351,9 +415,22 @@ final class PMDialogWatcher: ObservableObject {
         guard let d = dialog else { return }
         sentSignature = d.signature
         sendState = .sending(label)
-        let backend = backend, dry = dryRunSend
-        DebugLog.write("pm dialog answer '\(label)' -> \(backend.label) steps=\(steps) dry=\(dry)")
+        let fallback = backend, dry = dryRunSend, origin = d.origin, c = AppConfig.shared.value
+        let pick = PMSessionStore.shared.effectivePick, sessions = PMSessionStore.shared.sessions
+        // Tombol (panah/Enter/Esc) hanya ke pane asal: tidak pernah dialihkan ke sesi lain.
+        let keysOnly = steps.contains { if case .submit = $0 { return false } else { return true } }
         DispatchQueue.global(qos: .userInitiated).async {
+            let route = origin.map { _ in PMSessionStore.resolveLive(c, origin: origin, pick: pick, sessions: sessions, keysOnly: keysOnly) }
+            let backend = route?.backend ?? fallback
+            DebugLog.write("pm dialog answer '\(label)' -> \(backend.label) (\(route?.source.rawValue ?? "layar")) steps=\(steps) dry=\(dry)")
+            if let route, route.originGone, keysOnly {
+                let msg = "\(route.note ?? "Pane asal sudah tidak ada") — tombol tidak dikirim ke sesi lain."
+                Task { @MainActor in
+                    self.sendState = .failed(msg)
+                    if d.source == .hook { self.clearHook(d.hookID) }
+                }
+                return
+            }
             var err: String?
             for s in steps where err == nil {
                 switch s {
@@ -364,6 +441,7 @@ final class PMDialogWatcher: ObservableObject {
             }
             Task { @MainActor in
                 if let err { self.sendState = .failed("Gagal kirim: \(err)"); return }
+                if let note = route?.note { self.announceFallback(note) }
                 if d.source == .hook {
                     // Tidak bisa diverifikasi dari layar: anggap terjawab, hapus event.
                     self.clearHook(d.hookID)
@@ -406,11 +484,23 @@ final class PMDialogWatcher: ObservableObject {
         send(steps, label: "Lainnya: \(t)")
     }
 
-    var canCancel: Bool { backend.canSendKeys }
+    var canCancel: Bool { dialog?.origin != nil || backend.canSendKeys }
+
+    /// Pane asal sudah ditutup dan teks dialihkan ke sesi lain: beri tahu (popup sudah tertutup).
+    private func announceFallback(_ note: String) {
+        DebugLog.write("pm dialog fallback: \(note)")
+        prompt?.feedback = PromptStore.Feedback(ok: false, message: note)
+        let c = UNMutableNotificationContent()
+        c.title = "Jawaban dialihkan"
+        c.body = note
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "desk-widgets-pmdialog-fallback-\(UUID().uuidString)",
+                                                                     content: c, trigger: nil)) { _ in }
+    }
     func cancel() { send([.keys([.esc])], label: "Batal (Esc)") }
 
     func openTerminal() {
-        let b = backend
+        let c = AppConfig.shared.value
+        let b = dialog?.origin.map { PMRouter.backend($0.backend, pane: $0.pane, c) } ?? backend
         DispatchQueue.global(qos: .userInitiated).async {
             let err = b.focus()
             Task { @MainActor in
@@ -462,7 +552,8 @@ struct PMDialogCard: View {
                     .foregroundStyle(p.accent)
                 Text(d.kind == .permission ? "PM minta izin" : "PM butuh jawaban")
                     .font(Theme.font(15, .heavy)).foregroundStyle(p.ink)
-                Text(w.target).font(.system(size: 10, design: .monospaced)).foregroundStyle(p.inkSoft)
+                Text(w.targetLabel).font(.system(size: 10, design: .monospaced)).foregroundStyle(p.inkSoft).lineLimit(1)
+                    .help(w.dialog?.origin.map { "Sesi PM \($0.label) (\($0.pane)); jawaban dikirim ke pane ini" } ?? w.target)
                 Spacer(minLength: 4)
                 Button(action: { w.dismiss() }) {
                     Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(p.inkSoft)
@@ -538,6 +629,10 @@ struct PMDialogCard: View {
             if let (s, bad) = statusText {
                 Text(s).font(Theme.font(10.5, .semibold)).foregroundStyle(bad ? warn : p.inkSoft)
             }
+            if w.othersWaiting > 0 {
+                Text("+\(w.othersWaiting) sesi PM lain juga menunggu (tampil setelah ini dijawab)")
+                    .font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft)
+            }
             HStack(spacing: 8) {
                 Button(action: { w.openTerminal() }) { Label("Buka terminal", systemImage: "terminal") }
                     .buttonStyle(PillButtonStyle(fill: p.soft)).pointingHand()
@@ -567,7 +662,7 @@ struct PMDialogCard: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 CaptionBox(text: d.kind == .permission ? "PM minta izin!" : "PM butuh jawaban!", color: Comic.yellow, size: 16)
-                Text(w.target).font(.system(size: 10, design: .monospaced)).foregroundStyle(Comic.ink.opacity(0.6))
+                Text(w.targetLabel).font(.system(size: 10, design: .monospaced)).foregroundStyle(Comic.ink.opacity(0.6)).lineLimit(1)
                 Spacer(minLength: 4)
                 Button(action: { w.dismiss() }) { Text("✕") }
                     .buttonStyle(StickerButtonStyle(fill: .white, size: 13, tilt: 0))
@@ -634,6 +729,9 @@ struct PMDialogCard: View {
             }
             if let (s, bad) = statusText {
                 Text(s.uppercased()).font(Comic.bold(11)).foregroundStyle(bad ? Comic.red : Comic.ink.opacity(0.7))
+            }
+            if w.othersWaiting > 0 {
+                Text("+\(w.othersWaiting) SESI PM LAIN JUGA MENUNGGU").font(Comic.bold(10.5)).foregroundStyle(Comic.ink.opacity(0.7))
             }
             HStack(spacing: 10) {
                 Button("BUKA TERMINAL") { w.openTerminal() }

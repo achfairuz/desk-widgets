@@ -17,6 +17,8 @@ struct PMMessage: Identifiable, Equatable {
     let url: URL?
     /// nil = kabar biasa (`deskctl notify`); "reply" = balasan prompt (`deskctl reply`).
     var kind: String? = nil
+    /// Pane sesi PM yang mengirim (env HERDR_PANE_ID / TMUX_PANE saat deskctl dijalankan); balasan dikirim ke sana.
+    var origin: PaneOrigin? = nil
 }
 
 @MainActor
@@ -75,7 +77,7 @@ final class PMMessageStore: ObservableObject {
             let item = (d["item"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             let url = (d["url"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
             return PMMessage(id: id, at: at, title: d["title"] as? String ?? "", body: d["body"] as? String ?? "", item: item, url: url,
-                             kind: (d["kind"] as? String).flatMap { $0.isEmpty ? nil : $0 })
+                             kind: (d["kind"] as? String).flatMap { $0.isEmpty ? nil : $0 }, origin: PaneOrigin(d))
         }.sorted { $0.at > $1.at }
         let fresh = list.filter { !known.contains($0.id) }
         known.formUnion(list.map(\.id))
@@ -166,7 +168,8 @@ struct PMMessageCard: View {
 
     func send(_ t: String) {
         guard let m, !prompt.sending else { return }
-        prompt.sendReply(t, item: m.item, thread: thread)
+        // Balasan kembali ke sesi PM yang mengirim kabar ini (bukan terminal.target).
+        prompt.sendReply(t, item: m.item, thread: thread, origin: m.origin)
         if t == draft { draft = "" }
     }
 
@@ -199,7 +202,7 @@ struct PMMessageCard: View {
     }
 
     func meta(_ m: PMMessage) -> String {
-        PromptStore.timeFmt.string(from: m.at) + (m.item.map { " · #\($0)" } ?? "")
+        PromptStore.timeFmt.string(from: m.at) + (m.item.map { " · #\($0)" } ?? "") + (m.origin.map { " · ← \($0.label)" } ?? "")
     }
 
     func classic(_ m: PMMessage) -> some View {

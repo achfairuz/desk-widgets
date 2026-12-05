@@ -23,12 +23,16 @@ class DataDirTest(unittest.TestCase):
         self.home = tempfile.mkdtemp(prefix="deskwidgets-test-")
         self._env = {k: os.environ.get(k) for k in ("DESKWIDGETS_HOME", "DESKWIDGETS_DRY_RUN",
                                                     "DESKWIDGETS_NO_OS_NOTIFY", "DESKWIDGETS_CAL_WAIT",
-                                                    "DESKWIDGETS_ROLE")}
+                                                    "DESKWIDGETS_ROLE", "HERDR_PANE_ID", "HERDR_TAB_ID",
+                                                    "HERDR_WORKSPACE_ID", "TMUX_PANE", "TMUX")}
         os.environ["DESKWIDGETS_HOME"] = self.home
         os.environ["DESKWIDGETS_DRY_RUN"] = "1"
         os.environ["DESKWIDGETS_NO_OS_NOTIFY"] = "1"
         os.environ["DESKWIDGETS_CAL_WAIT"] = "0"
         os.environ.pop("DESKWIDGETS_ROLE", None)
+        # Tests may run inside herdr/tmux: no real pane is ever the origin unless a test sets one.
+        for k in ("HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "TMUX_PANE", "TMUX"):
+            os.environ.pop(k, None)
 
     def tearDown(self):
         for k, v in self._env.items():
