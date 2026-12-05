@@ -75,8 +75,9 @@ class ToolsRulesTest(unittest.TestCase):
 
 class ToolsCLITest(DataDirTest):
     def run_cli(self, *args):
-        p = subprocess.run([sys.executable, DESKCTL] + list(args), capture_output=True, text=True, env=os.environ.copy())
-        return p.returncode, p.stdout, p.stderr
+        # deskctl always writes UTF-8 bytes; decode them as UTF-8, not with the locale encoding (cp1252 on Windows).
+        p = subprocess.run([sys.executable, DESKCTL] + list(args), capture_output=True, env=os.environ.copy())
+        return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
 
     def widgets(self):
         return self.read_json("config.json").get("widgets", {})
