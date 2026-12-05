@@ -119,13 +119,20 @@ you to every Space, stays out of Mission Control and ⌘Tab, and moves when the 
 |---|---|---|
 | Compact | idle | left: running task (`#id`, `+n` when several); right: time left on the timer, or the clock when the timer is off. Nothing to show = only a small pill (on a notch Mac: just the notch) |
 | Expanded | something new happens, for 4 seconds | timer finished, task status changed, PM news (`deskctl notify` / `deskctl reply`), PM question or permission, an agent waiting in herdr, a new PR conflict. A PM question and a waiting agent keep it expanded until they are handled |
-| Large | hover or click | running task and today's progress, timer with start/pause/reset, the last PM message, and the alerts (PM, agents, conflicts). Click an alert to open the popup that already exists: PM dialog, **Buka pane** of the agent, the PR on GitHub, the task detail. Moving the mouse away goes back to compact |
+| Large | hover or click | date and today's progress (ring + `done/total`) beside the notch, the running task (title on up to two lines), a large timer with round start/pause and reset buttons, the last PM message, and the alerts (PM, agents, conflicts). Click an alert to open the popup that already exists: PM dialog, **Buka pane** of the agent, the PR on GitHub, the task detail. Moving the mouse away goes back to compact |
 
 - It follows the profile: `developer` gets everything above; `marketing` and `design` get the timer, manual tasks
   and a reminder 10 minutes before the next calendar event of the day, without PM, agents or PRs.
-- It follows the theme (accent colours, fonts; Comic adds a thick outline) while the pill stays black so it blends
-  with the notch. Size and corner radius morph with a spring and the content cross-fades; macOS **Reduce motion**
-  turns this off. Nothing animates while idle: the seconds only tick while the timer runs, the clock once a minute.
+- It is pure black with no outline or coloured shadow in every theme, so it reads as one object with the notch:
+  the top edge is flat against the screen edge, the bottom corners are continuous curves, and the top corners curve
+  inwards ("shoulders") like the MacBook notch. Without a notch it is a floating black capsule. The theme only
+  changes the accent on icons, progress and buttons (and the Comic fonts).
+- Motion: one spring morphs width, height and corner radii together with a little overshoot; content comes in with
+  blur + scale + fade, the parts of the large card one after another, and leaves faster than it came. A new event
+  makes the pill bounce slightly as it expands. Hover opens after ~120 ms and closes after a ~300 ms grace period, so
+  brushing past the menu bar does not flicker it. The panel never cuts the pill off mid-morph. macOS **Reduce
+  motion** turns all of this off. Nothing animates while idle: the seconds only tick while the timer runs, the clock
+  once a minute.
 - It reads the same stores as the widgets (timer, tasks, PM messages, PM dialog, agent and conflict watchers), so it
   adds no polling. The system notifications for the same events stay.
 - Turn it off from the menu bar (**Dynamic Island**) or with `deskctl config disable-widget island`; this writes
