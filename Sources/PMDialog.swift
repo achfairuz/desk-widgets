@@ -334,6 +334,13 @@ final class PMDialogWatcher: ObservableObject {
         hide()
     }
 
+    /// Tampilkan lagi popup dialog yang sedang ada, juga bila tadi ditutup (klik di Dynamic Island).
+    func reopen() {
+        guard dialog != nil else { return }
+        dismissedSignature = nil
+        show()
+    }
+
     var panelFrame: NSRect? { panel?.isVisible == true ? panel?.frame : nil }
 
     // MARK: Menjawab (hanya dari klik pengguna)

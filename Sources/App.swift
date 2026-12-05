@@ -131,6 +131,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var profile: ProfileKind { appliedProfile ?? AppConfig.shared.value.profile }
     private lazy var prompt = PromptStore()
     private var control: ControlWatcher!
+    /// Dynamic Island (Island.swift); nil = mati (config `widgets.disabled` berisi "island").
+    private var island: IslandController?
     private var themeSub: AnyCancellable?
 
     private var programmaticMove = false
@@ -322,6 +324,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     /// (config.json `profile.name`): set widget, layout dan layanan PM/agent/PR ikut berganti.
     private func applyWidgetConfig() {
         let cfg = AppConfig.shared.value
+        applyIsland(cfg)
         let enabled = cfg.profile.available.filter(cfg.isEnabled)
         let profileChanged = cfg.profile != appliedProfile
         guard enabled != appliedWidgets || profileChanged else { return }
@@ -356,6 +359,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         if cfg.isEnabled("pmDialog") { PMDialogWatcher.shared.start() } else { PMDialogWatcher.shared.stop() }
         DebugLog.write("widgets aktif: \(enabled)")
         rebuildMenu()
+    }
+
+    /// Dynamic Island: default nyala di semua profil, dimatikan lewat menu / `deskctl config disable-widget island`.
+    private func applyIsland(_ cfg: ConfigValue) {
+        let on = cfg.isEnabled("island")
+        guard on != (island?.isRunning ?? false) else { return }
+        if on {
+            if island == nil { island = IslandController(timer: timer, audit: audit, timeline: timeline) }
+            island?.start()
+        } else {
+            island?.stop()
+        }
+        rebuildMenu()
+    }
+
+    @objc private func toggleIsland() {
+        AppConfig.shared.setWidget("island", enabled: !AppConfig.shared.value.isEnabled("island"))
+        applyIsland(AppConfig.shared.value)
     }
 
     /// Layanan yang hanya ada di profil developer: store Prompt, popup pesan PM, pemindai agent, cek konflik PR.
@@ -464,6 +485,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         widgetsItem.submenu = wsub
         m.addItem(widgetsItem)
+        let islandItem = item("Dynamic Island", #selector(toggleIsland))
+        islandItem.state = cfg.isEnabled("island") ? .on : .off
+        m.addItem(islandItem)
         let profileItem = NSMenuItem(title: "Profil", action: nil, keyEquivalent: "")
         let psub = NSMenu()
         for k in ProfileKind.allCases {

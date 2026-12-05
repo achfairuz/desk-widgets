@@ -69,6 +69,7 @@ lives in a terminal you are not always looking at. DeskWidgets puts it on your d
 | **Targets / KPI** (`kpi`) | A few numbers, target vs. achieved, with progress bars; edited in the widget or with `deskctl kpi` (native macOS app, Marketing profile). |
 | **Colour palettes** (`palette`) | *Palet Warna*: several palettes; click a swatch to copy its hex, add colours from a hex or the system colour picker, or with `deskctl palette` (native macOS app, Design profile). |
 | **Moodboard** (`moodboard`) | Grid of the images in a folder you choose; click to open one (native macOS app, Design profile). |
+| **Dynamic Island** (`island`) | Black pill at the top centre of the screen, merged with the notch when there is one: running task, timer and live alerts, morphing when something happens. On by default in every profile (native macOS app). [More](#dynamic-island-native-macos-app) |
 
 ### Profiles (native macOS app)
 
@@ -107,6 +108,31 @@ deskctl config set moodboard.dir ~/Pictures/moodboard
 `DeskWidgets --selftest profiles` checks the profile rules headlessly, and
 `DeskWidgets --render-screenshots <folder> --profile <developer|marketing|design|all>` renders each profile
 (`macos-<profile>-<theme>.png`).
+
+### Dynamic Island (native macOS app)
+
+An iPhone-style pill at the top centre of the main screen. On a Mac with a notch it hangs from the notch and shows
+its content left and right of it; without a notch it sits just below the menu bar. It never takes focus, follows
+you to every Space, stays out of Mission Control and ⌘Tab, and moves when the screen setup changes.
+
+| State | When | Shows |
+|---|---|---|
+| Compact | idle | left: running task (`#id`, `+n` when several); right: time left on the timer, or the clock when the timer is off. Nothing to show = only a small pill (on a notch Mac: just the notch) |
+| Expanded | something new happens, for 4 seconds | timer finished, task status changed, PM news (`deskctl notify` / `deskctl reply`), PM question or permission, an agent waiting in herdr, a new PR conflict. A PM question and a waiting agent keep it expanded until they are handled |
+| Large | hover or click | running task and today's progress, timer with start/pause/reset, the last PM message, and the alerts (PM, agents, conflicts). Click an alert to open the popup that already exists: PM dialog, **Buka pane** of the agent, the PR on GitHub, the task detail. Moving the mouse away goes back to compact |
+
+- It follows the profile: `developer` gets everything above; `marketing` and `design` get the timer, manual tasks
+  and a reminder 10 minutes before the next calendar event of the day, without PM, agents or PRs.
+- It follows the theme (accent colours, fonts; Comic adds a thick outline) while the pill stays black so it blends
+  with the notch. Size and corner radius morph with a spring and the content cross-fades; macOS **Reduce motion**
+  turns this off. Nothing animates while idle: the seconds only tick while the timer runs, the clock once a minute.
+- It reads the same stores as the widgets (timer, tasks, PM messages, PM dialog, agent and conflict watchers), so it
+  adds no polling. The system notifications for the same events stay.
+- Turn it off from the menu bar (**Dynamic Island**) or with `deskctl config disable-widget island`; this writes
+  `widgets.disabled` and applies to every profile. The web UI and the desktop app ignore it.
+- `DeskWidgets --selftest island` checks the rules headlessly (which events expand, when it collapses, content per
+  profile, position and width with and without a notch); `--render-screenshots` also writes
+  `macos-<theme>-island.png` (all three states, with and without a notch).
 
 ### Platform support
 
@@ -361,6 +387,7 @@ deskctl config add-repo website web --owner another-org   # repos can live in di
 deskctl config default-repo my-app                     # a bare "#12" means my-app#12
 deskctl config disable-widget emulator                 # hidden and no polling
 deskctl config enable-widget emulator
+deskctl config disable-widget island                   # Dynamic Island off (every profile); enable-widget island = on
 deskctl config add-template "Deploy" "please deploy to staging"
 deskctl config remove-template "Buka PR"
 deskctl config set prompt.prefix "[Widget #{item}]"
@@ -380,6 +407,7 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `widgets.enabled` | all except `emulator` | Active widgets; the desktop app opens one window for each |
 | `profile.name` | `developer` | `developer`, `marketing` or `design`: widget set and layout of the native macOS app ([Profiles](#profiles-native-macos-app)) |
 | `widgets.byProfile.<name>` | per profile | Active widgets of the `marketing` / `design` profile (`audit calendar schedule timer notes links kpi palette moodboard`) |
+| `widgets.disabled` | `[]` | Widgets that are on by default and switched off: only `island` ([Dynamic Island](#dynamic-island-native-macos-app), native macOS app, every profile). `widgets.enabled` does not turn it off |
 | `moodboard.dir` | none | Folder with the images of the Moodboard widget |
 | `prompt.prefix` | `[Widget Audit #{item}]` | `{item}` = task id; without a task the ` #{item}` part is dropped |
 | `prompt.templates` | a few defaults | Quick-action chips `{label, text}` |

@@ -9,6 +9,8 @@ import AppKit
 // Desain: Tugas manual, Palet Warna, Moodboard), dari links.json / kpi.json / palette.json / moodboard.dir.
 // `--detail <id>` (boleh berulang): popup detail tugas itu juga, ke <folder>/macos-<tema>-detail-<id>.png.
 // `--agents`: panel "Agent butuh kamu" dari agent-attention.json di folder data, ke <folder>/macos-<tema>-agents.png.
+// Dynamic Island selalu ikut: tiga keadaan (kompak, melebar, besar) dengan dan tanpa notch, ke
+// <folder>/macos-<tema>-island.png (profil lain: macos-<profil>-<tema>-island.png).
 // Jendela offscreen yang tidak pernah ditampilkan (tidak di-orderFront, policy .prohibited); ImageRenderer tidak
 // dipakai karena tidak menggambar NSViewRepresentable / List. Pakai bersama DESKWIDGETS_HOME=<folder data contoh>: semua data dibaca dari
 // sana. Tidak menulis config.json, tidak mengubah tema/UserDefaults, tidak memakai wallpaper (latar = gradien).
@@ -55,7 +57,18 @@ enum ScreenshotRenderer {
         var failed = false
         var jobs: [(ThemeKind, String, AnyView)] = []
         if agents { AgentAttentionWatcher.shared.preview(AgentAttention.readState().alerts) }
+        PMMessageStore.shared.reload(notify: false)   // kabar PM terakhir (island)
         PRConflictWatcher.shared.preview()   // badge "Konflik" dari pr-conflicts.json di folder data (tanpa cek gh)
+        let islandTimer = TimerStore()
+        islandTimer.totalSeconds = 25 * 60
+        islandTimer.remaining = 17 * 60 + 42
+        islandTimer.running = true                  // hanya tampilan: tanpa ticker
+        for profile in profiles {
+            for kind in ThemeKind.allCases {
+                let name = profile.isDeveloper ? "macos-\(kind.rawValue)-island.png" : "macos-\(profile.rawValue)-\(kind.rawValue)-island.png"
+                jobs.append((kind, name, AnyView(IslandShowcase(kind: kind, profile: profile, timer: islandTimer, audit: audit))))
+            }
+        }
         for profile in profiles where !profile.isDeveloper {
             for kind in ThemeKind.allCases {
                 jobs.append((kind, "macos-\(profile.rawValue)-\(kind.rawValue).png",
@@ -186,6 +199,102 @@ struct ScreenshotPage: View {
                 Comic.yellow
                 Halftone(color: Comic.ink, opacity: 0.12, spacing: 10)
             }
+        }
+    }
+}
+
+// MARK: - Dynamic Island (render)
+
+/// Tiga keadaan island untuk satu tema: kiri layar dengan notch, kanan tanpa notch (di bawah menu bar).
+/// Isi dari folder data (tugas berjalan, kabar PM, agent, konflik); kejadian "melebar" dibuat dari data itu.
+@MainActor
+struct IslandShowcase: View {
+    let kind: ThemeKind
+    let profile: ProfileKind
+    let timer: TimerStore
+    let audit: AuditStore
+
+    static let notchScreen = IslandScreen(frame: NSRect(x: 0, y: 0, width: 1512, height: 982), menuBarHeight: 32,
+                                          notch: NSSize(width: 185, height: 32), notchMidX: 756)
+    static let plainScreen = IslandScreen(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080), menuBarHeight: 24)
+    static let canvas: CGFloat = 520
+
+    struct Row: Identifiable {
+        let mode: IslandMode
+        let notch: IslandCenter
+        let plain: IslandCenter
+        var id: String { mode.rawValue }
+    }
+
+    var rows: [Row] {
+        let sticky = profile.isDeveloper
+            ? IslandRules.stickyEvents(dialog: nil, agents: AgentAttentionWatcher.shared.alerts, profile: profile) : []
+        let conflicts = profile.isDeveloper ? IslandRules.conflictAlerts(audit.items, PRConflictWatcher.shared.conflicts) : []
+        let next = profile.isDeveloper ? nil : IslandUpcoming(id: "demo", title: "Rapat kampanye", start: Date().addingTimeInterval(25 * 60))
+        let event: IslandEvent
+        if let m = profile.isDeveloper ? PMMessageStore.shared.messages.first : nil {
+            event = IslandRules.messageEvents(known: [], messages: [m])[0]
+        } else if let it = audit.items.first(where: { $0.status == "review" }) ?? audit.items.first {
+            event = IslandEvent(id: "demo", kind: .taskStatus, title: "#\(it.id) \(it.task)", detail: "Berjalan → \(StatusColor.label(it.status))")
+        } else {
+            event = IslandRules.timerEvent(wasFinished: false, finished: true, label: nil, total: 1500, now: Date())!
+        }
+        var out: [Row] = []
+        for m in IslandMode.allCases {
+            // Agent yang menunggu selalu melebarkan pil; di render hanya dipakai untuk daftar kartu besar, supaya
+            // baris kompak dan melebar (kejadian biasa) tetap terlihat.
+            let st = m == .large ? sticky : []
+            out.append(Row(mode: m, notch: make(m, event, st, conflicts, next, Self.notchScreen),
+                           plain: make(m, event, st, conflicts, next, Self.plainScreen)))
+        }
+        return out
+    }
+
+    private func make(_ m: IslandMode, _ e: IslandEvent, _ sticky: [IslandEvent], _ conflicts: [IslandEvent],
+                      _ next: IslandUpcoming?, _ sc: IslandScreen) -> IslandCenter {
+        let c = IslandCenter(timer: timer, audit: audit, timeline: nil, profile: profile)
+        c.preview(mode: m, transient: e, sticky: sticky, conflicts: conflicts, next: next, screen: sc)
+        return c
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Dynamic Island · \(kind.menuTitle) · \(profile.title)").font(.system(size: 13, weight: .bold, design: .rounded))
+                .foregroundStyle(kind == .anime ? .white : Theme.ink)
+            ForEach(rows) { r in
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(r.mode.title.capitalized + (r.mode == .large ? " (hover / klik)" : r.mode == .expanded ? " (kejadian baru)" : " (diam)"))
+                        .font(.system(size: 11, weight: .semibold, design: .rounded))
+                        .foregroundStyle(kind == .anime ? .white.opacity(0.8) : Theme.inkSoft)
+                    HStack(alignment: .top, spacing: 16) {
+                        screenTop(r.notch, notch: true)
+                        screenTop(r.plain, notch: false)
+                    }
+                }
+            }
+        }
+        .padding(20)
+        .background(ScreenshotPage.backdrop(kind))
+    }
+
+    /// Potongan atas layar: menu bar tembus pandang + island.
+    private func screenTop(_ c: IslandCenter, notch: Bool) -> some View {
+        let sc = notch ? Self.notchScreen : Self.plainScreen
+        let top = notch ? 0 : sc.menuBarHeight + IslandGeometry.gap
+        return ZStack(alignment: .top) {
+            Rectangle().fill(Color.white.opacity(kind == .anime ? 0.12 : 0.45)).frame(height: sc.menuBarHeight)
+                .overlay(alignment: .leading) {
+                    Text(notch ? "  Desk Widgets   File   Edit" : "  Desk Widgets   File   Edit   View")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(kind == .anime ? .white.opacity(0.7) : .black.opacity(0.6))
+                }
+            IslandView(center: c, timer: timer, audit: audit, kindOverride: kind)
+                .padding(.top, top)
+        }
+        .frame(width: Self.canvas, height: c.size.height + top + IslandGeometry.shadowPad + 6, alignment: .top)
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(alignment: .bottomTrailing) {
+            Text(notch ? "dengan notch" : "tanpa notch").font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .foregroundStyle(kind == .anime ? .white.opacity(0.6) : Theme.inkSoft).padding(6)
         }
     }
 }

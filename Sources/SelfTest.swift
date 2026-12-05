@@ -19,6 +19,8 @@ import Foundation
 //              tanpa menulis state; `conflicts check`: cek sungguhan lewat gh (menulis pr-conflicts.json di folder data)
 // - drag     : drag widget (snap, hit-test pegangan di ketiga tema, event mouse buatan, kunci posisi); lihat
 //              DragSelfTest.swift. Jendela offscreen, mouse sungguhan tidak disentuh
+// - island   : aturan Dynamic Island (kejadian yang melebarkan, kembali kompak, isi per profil, posisi/lebar
+//              dengan dan tanpa notch, config default nyala); lihat IslandSelfTest.swift
 enum SelfTest {
     static func runIfRequested() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -156,6 +158,10 @@ enum SelfTest {
             }
         case "drag":
             return DragSelfTest.run()
+        case "island":
+            return IslandSelfTest.run()
+        case "island-live":
+            return IslandSelfTest.live(arg)
         default:
             print("selftest tidak dikenal: \(cmd)"); return 2
         }

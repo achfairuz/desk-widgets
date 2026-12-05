@@ -93,6 +93,7 @@ jobs:
         run: |
           DESKWIDGETS_HOME="$(mktemp -d)" build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config
           DESKWIDGETS_HOME="$(mktemp -d)" build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest profiles
+          DESKWIDGETS_HOME="$(mktemp -d)" build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest island
           build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest pr "app#12 https://github.com/o/r/pull/3"
 
   shell-scripts:
