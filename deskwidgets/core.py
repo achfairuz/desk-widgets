@@ -286,6 +286,9 @@ EXTRA_WIDGETS = ["links", "kpi", "palette", "moodboard"]
 PROFILE_DEFAULTS = {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
                     "design": ["audit", "timer", "notes", "palette", "moodboard"]}
 BACKENDS = ("herdr", "tmux", "terminal", "clipboard")
+# Widgets that are on by default in every profile, old and new configs alike (native macOS app). They are switched
+# off by listing them in widgets.disabled; widgets.enabled (and the web UI, which rewrites it) never turns them off.
+DEFAULT_ON_WIDGETS = ["island"]
 
 
 def config_path():
@@ -353,7 +356,28 @@ def norm_widget(w):
         return "palette"
     if l == "moodboard":
         return "moodboard"
+    if l in ("island", "dynamic-island", "dynamicisland", "dynamic_island"):
+        return "island"
     return w
+
+
+def default_on_enabled(c, w):
+    """A default-on widget (DEFAULT_ON_WIDGETS) is on unless it is listed in widgets.disabled."""
+    ws = c.get("widgets") if isinstance(c.get("widgets"), dict) else {}
+    off = ws.get("disabled") if isinstance(ws.get("disabled"), list) else []
+    return w not in [norm_widget(x) for x in off if isinstance(x, str)]
+
+
+def set_default_on(c, w, on):
+    """Switch a default-on widget for every profile (widgets.disabled; other keys kept)."""
+    ws = dict(c.get("widgets")) if isinstance(c.get("widgets"), dict) else {}
+    off = [norm_widget(x) for x in ws.get("disabled", []) if isinstance(x, str)] if isinstance(ws.get("disabled"), list) else []
+    off = [x for x in off if x != w] + ([] if on else [w])
+    if off:
+        ws["disabled"] = off
+    else:
+        ws.pop("disabled", None)
+    c["widgets"] = ws
 
 
 def norm_profile(name):

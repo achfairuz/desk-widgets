@@ -13,6 +13,7 @@ import Foundation
 //               "byProfile": {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
 //                             "design": ["audit", "timer", "notes", "palette", "moodboard"]}},
 //     (enabled = profil developer; byProfile.<nama> = profil lain, default per profil di ProfileKind.defaultWidgets)
+//     "disabled": ["island"]   (widget yang default NYALA di semua profil — WidgetID.defaultOn — dimatikan di sini)
 //   "profile": {"name": "developer|marketing|design"},   (default developer; lihat Profile.swift)
 //   "moodboard": {"dir": "/folder/gambar"},
 //   "prompt": {"prefix": "[Widget Audit #{item}]", "templates": [{"label": "…", "text": "…"}]},
@@ -43,12 +44,16 @@ enum WidgetID {
     static let all = ["audit", "calendar", "schedule", "timer", "notes", "prompt", "pmDialog", "herdr", "emulator"]
     /// Widget yang tidak terhubung ke PM/AI (profil Marketing dan Desain).
     static let extra = ["links", "kpi", "palette", "moodboard"]
+    /// Widget yang default NYALA di semua profil, config lama maupun baru (Dynamic Island). Dimatikan lewat
+    /// `widgets.disabled`, bukan `widgets.enabled` (daftar lama tidak mengenalnya, dan UI web menulis ulang daftar itu).
+    static let defaultOn = ["island"]
     /// Widget umum yang dipakai semua profil.
     static let common = ["audit", "calendar", "schedule", "timer", "notes"]
     static let titles: [String: String] = [
         "audit": "Audit", "calendar": "Kalender", "schedule": "Jadwal", "timer": "Timer", "notes": "Catatan",
         "prompt": "Prompt PM", "pmDialog": "Popup izin PM", "herdr": "herdr", "emulator": "Emulator Android",
         "links": "Tautan Cepat", "kpi": "Target/KPI", "palette": "Palet Warna", "moodboard": "Moodboard",
+        "island": "Dynamic Island",
     ]
     /// Judul di menu: di luar profil developer widget tugas bernama netral "Tugas".
     static func title(_ id: String, _ profile: ProfileKind) -> String {
@@ -66,6 +71,7 @@ enum WidgetID {
         case "target", "kpi": return "kpi"
         case "palet", "palette": return "palette"
         case "moodboard": return "moodboard"
+        case "island", "dynamic-island", "dynamicisland", "dynamic_island": return "island"
         default: return s
         }
     }
@@ -90,6 +96,8 @@ struct ConfigValue: Equatable, Sendable {
     var tmuxPath: String
     /// Widget aktif untuk profil yang sedang dipakai (developer: widgets.enabled; lainnya: widgets.byProfile.<nama>).
     var enabledWidgets: [String]
+    /// `widgets.disabled`: widget default-nyala (WidgetID.defaultOn) yang dimatikan, berlaku di semua profil.
+    var disabledWidgets: [String] = []
     var profile: ProfileKind = .developer
     var moodboardDir: String? = nil
     var promptPrefix: String
@@ -104,6 +112,7 @@ struct ConfigValue: Equatable, Sendable {
 
     func isEnabled(_ id: String) -> Bool {
         let c = WidgetID.normalize(id)
+        if WidgetID.defaultOn.contains(c) { return !disabledWidgets.contains(c) }
         guard profile.available.contains(c) else { return false }   // mis. Prompt/herdr/emulator di luar profil developer
         if c == "herdr" && backend != .herdr { return false }
         return enabledWidgets.contains(c)
@@ -273,6 +282,7 @@ final class AppConfig: @unchecked Sendable {
                 ?? ProcessInfo.processInfo.environment["HERDR_SOCKET_PATH"] ?? home + "/.config/herdr/herdr.sock",
             tmuxPath: str(term["tmuxPath"]).map(expand) ?? tmuxDefault,
             enabledWidgets: enabled,
+            disabledWidgets: ((obj["widgets"] as? [String: Any])?["disabled"] as? [String] ?? []).map(WidgetID.normalize),
             profile: profile,
             moodboardDir: str((obj["moodboard"] as? [String: Any])?["dir"]).map(expand),
             promptPrefix: (pr["prefix"] as? String) ?? defaultPrefix,
@@ -304,6 +314,7 @@ final class AppConfig: @unchecked Sendable {
     /// Aktifkan/matikan widget di profil aktif; config lama tanpa `widgets.enabled` diberi daftar lengkap dulu.
     /// Developer menulis `widgets.enabled`, profil lain `widgets.byProfile.<nama>`.
     func setWidget(_ id: String, enabled on: Bool) {
+        if WidgetID.defaultOn.contains(WidgetID.normalize(id)) { return setDefaultOn(WidgetID.normalize(id), enabled: on) }
         let v = value
         update { obj in
             var list = v.enabledWidgets.filter { $0 != id }
@@ -318,6 +329,17 @@ final class AppConfig: @unchecked Sendable {
                 by[v.profile.rawValue] = list
                 w["byProfile"] = by
             }
+            obj["widgets"] = w
+        }
+    }
+
+    /// Widget default-nyala (Dynamic Island): hanya `widgets.disabled` yang diubah, untuk semua profil.
+    func setDefaultOn(_ id: String, enabled on: Bool) {
+        update { obj in
+            var w = obj["widgets"] as? [String: Any] ?? [:]
+            var off = ((w["disabled"] as? [String]) ?? []).map(WidgetID.normalize).filter { $0 != id }
+            if !on { off.append(id) }
+            if off.isEmpty { w.removeValue(forKey: "disabled") } else { w["disabled"] = off }
             obj["widgets"] = w
         }
     }

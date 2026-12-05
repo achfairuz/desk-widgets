@@ -59,6 +59,8 @@ USAGE = """Pakai:
   deskctl config disable-widget <id>…     pmDialog herdr emulator); widget mati tidak tampil & tidak polling.
                                           Di profil marketing/design: audit calendar schedule timer notes links
                                           kpi palette moodboard (tersimpan di widgets.byProfile.<profil>)
+                                          island = Dynamic Island app macOS, semua profil, default nyala
+                                          (dimatikan lewat widgets.disabled)
   deskctl config set profile.name <developer|marketing|design>
                                           profil app macOS: set widget + layout per peran. developer = seperti
                                           biasa (PM/AI); marketing = Tugas manual, Kalender, Jadwal, Catatan, Timer,
@@ -210,6 +212,7 @@ def _config(o, sub, args):
         prof = core.profile_name(c)
         o.print("profil  : %s" % prof)
         o.print("widgets : %s" % " ".join(w for w in core.profile_widgets(c) if not (w == "herdr" and e["backend"] != "herdr")))
+        o.print("island  : %s" % ("nyala" if core.default_on_enabled(c, "island") else "mati (widgets.disabled)"))
         o.print("prefix  : %s" % e["prefix"])
         for t in e["templates"]:
             o.print("template: %-16s -> %s" % (t.get("label"), t.get("text") or t.get("label")))
@@ -276,19 +279,25 @@ def _config(o, sub, args):
         prof = core.profile_name(c)
         avail = core.profile_available(prof)
         ws = list(core.profile_widgets(c))
+        rest = []
         for a in args:
             w = core.norm_widget(a)
+            if w in core.DEFAULT_ON_WIDGETS:          # Dynamic Island: every profile, widgets.disabled
+                core.set_default_on(c, w, sub == "enable-widget")
+                continue
             if w not in avail:
                 raise core.DeskError("widget tidak dikenal%s: %s (pilih: %s)" % (
-                    "" if prof == "developer" else " di profil " + prof, a, " ".join(avail)))
+                    "" if prof == "developer" else " di profil " + prof, a, " ".join(avail + core.DEFAULT_ON_WIDGETS)))
+            rest.append(w)
+        for w in rest:
             if sub == "enable-widget" and w not in ws:
                 ws.append(w)
             if sub == "disable-widget" and w in ws:
                 ws.remove(w)
         cur = c.get("widgets") if isinstance(c.get("widgets"), dict) else {}
-        if prof == "developer":
+        if rest and prof == "developer":
             c["widgets"] = dict(cur, enabled=[w for w in avail if w in ws])
-        else:  # other profiles keep their own list; widgets.enabled (developer) stays as it is
+        elif rest:  # other profiles keep their own list; widgets.enabled (developer) stays as it is
             by = dict(cur.get("byProfile") if isinstance(cur.get("byProfile"), dict) else {})
             by[prof] = [w for w in avail if w in ws]
             c["widgets"] = dict(cur, byProfile=by)

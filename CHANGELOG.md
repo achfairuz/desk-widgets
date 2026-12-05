@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Dynamic Island (native macOS app)
+
+- New: an iPhone-style black pill at the top centre of the main screen. On a Mac with a notch it hangs from the notch
+  (width from `NSScreen.auxiliaryTopLeftArea` / `auxiliaryTopRightArea`, height from `safeAreaInsets`) with its
+  content left and right of it; without a notch it sits just below the menu bar. Non-activating panel above the menu
+  bar, on every Space, not in Mission Control / ⌘Tab; it follows screen changes.
+- Three states that morph with a spring (width, height, corner radius; content cross-fades):
+  - **compact** (idle): running task on the left, time left on the timer (rolling digits) or the clock on the right;
+    nothing to show = a small pill.
+  - **expanded** for 4 seconds on a new event: timer finished, task status changed, PM news (`deskctl notify` /
+    `reply`), new PR conflict. A PM question / permission and an agent waiting in herdr keep it expanded until they
+    are handled (or ignored from the large card).
+  - **large** on hover or click: running task + today's progress, timer with start / pause / reset, last PM message,
+    and the alerts, each opening the existing action (PM dialog popup, **Buka pane**, the PR, the task detail).
+- Follows the profile (`marketing` / `design`: timer, manual tasks and a reminder 10 minutes before the next calendar
+  event; no PM, agents or PRs) and the theme (accent, fonts, a thick outline in Comic; the pill stays black).
+  Honours **Reduce motion**; nothing animates while idle.
+- Uses the existing stores and watchers (no new polling); system notifications for the same events stay.
+- On by default for old and new configs, in every profile. Menu bar item **Dynamic Island**, or
+  `deskctl config disable-widget island` / `enable-widget island`, stored in the new key `widgets.disabled` (so the
+  web UI, which rewrites `widgets.enabled`, cannot switch it off by accident). `deskctl config show` prints it; the web
+  UI and the desktop app ignore it.
+- `DeskWidgets --selftest island` (added to CI), `--selftest island-live [folder]` (shows the real panel for a few
+  seconds and checks its position, level and focus), and `--render-screenshots` writes `macos-<theme>-island.png` /
+  `macos-<profile>-<theme>-island.png` with all three states, with and without a notch.
+
 ### Profiles: Developer, Marketing, Design (native macOS app)
 
 - New config key `profile.name` = `developer` (default) | `marketing` | `design`, switched from the menu bar
