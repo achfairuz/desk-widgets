@@ -94,6 +94,11 @@ enum IslandRules {
     static let scheduleLead: TimeInterval = 10 * 60
     /// Jadwal ditampilkan di kiri pil kompak bila mulai dalam 1 jam.
     static let scheduleCompactWindow: TimeInterval = 60 * 60
+    /// Hover: masuk tertunda, keluar dengan tenggang (detik).
+    nonisolated static let hoverIn: TimeInterval = 0.12
+    nonisolated static let hoverOut: TimeInterval = 0.3
+    /// Lama pegas morph sampai tenang; panel baru dikecilkan setelahnya.
+    nonisolated static let settle: TimeInterval = 0.95
     /// Baris peringatan maksimal di kartu besar.
     nonisolated static let maxAlertRows = 4
 
@@ -238,44 +243,57 @@ struct IslandScreen: Equatable {
     }
 }
 
-/// Ukuran pil + radius sudut (atas 0 = menempel ke tepi layar / notch).
+/// Ukuran pil + sudut. Dengan notch: tepi atas rata menempel ke tepi layar, `shoulder` = lengkung "bahu" cekung di
+/// kedua sudut atas (lebar total termasuk bahu, badan pil = width - 2 * shoulder), `topRadius` 0. Tanpa notch:
+/// kapsul mengambang, `shoulder` 0, `topRadius` = `bottomRadius`. Semua sudut kontinu (bukan busur lingkaran).
 struct IslandSize: Equatable {
     var width: CGFloat
     var height: CGFloat
     var topRadius: CGFloat
     var bottomRadius: CGFloat
+    var shoulder: CGFloat = 0
+
+    /// Lebar badan pil (tanpa bahu).
+    var body: CGFloat { width - shoulder * 2 }
 }
 
 enum IslandGeometry {
     /// Lebar isi kompak di kiri dan kanan notch.
-    static let side: CGFloat = 78
+    static let side: CGFloat = 76
     /// Jarak pil dari bawah menu bar (layar tanpa notch).
     static let gap: CGFloat = 6
-    /// Ruang transparan di samping/bawah pil untuk bayangan.
-    static let shadowPad: CGFloat = 14
+    /// Ruang transparan di samping/bawah pil dalam panel: bayangan lembut + overshoot pegas tidak terpotong.
+    static let shadowPad: CGFloat = 26
     /// Tinggi baris kejadian saat melebar.
-    static let bannerHeight: CGFloat = 52
+    static let bannerHeight: CGFloat = 58
+    /// Lebar badan pil melebar / besar.
+    static let expandedBody: CGFloat = 400
+    static let largeBody: CGFloat = 460
+    /// Baris atas kartu besar tanpa notch (tanggal + progres); dengan notch baris ini berada di samping notch.
+    static let headerHeight: CGFloat = 34
 
     static func size(_ mode: IslandMode, empty: Bool, screen: IslandScreen, largeHeight: CGFloat) -> IslandSize {
         if let n = screen.notch {
+            func s(_ body: CGFloat, _ h: CGFloat, bottom: CGFloat, shoulder: CGFloat) -> IslandSize {
+                IslandSize(width: body + shoulder * 2, height: h, topRadius: 0, bottomRadius: bottom, shoulder: shoulder)
+            }
             switch mode {
             case .compact:
-                return empty ? IslandSize(width: n.width, height: n.height, topRadius: 0, bottomRadius: 10)
-                             : IslandSize(width: n.width + side * 2, height: n.height, topRadius: 0, bottomRadius: 12)
+                return empty ? s(n.width, n.height, bottom: 9, shoulder: 5) : s(n.width + side * 2, n.height, bottom: 11, shoulder: 6)
             case .expanded:
-                return IslandSize(width: max(n.width + side * 2 + 60, 380), height: n.height + bannerHeight, topRadius: 0, bottomRadius: 24)
+                return s(max(n.width + side * 2 + 60, expandedBody), n.height + bannerHeight, bottom: 26, shoulder: 12)
             case .large:
-                return IslandSize(width: max(n.width + side * 2 + 60, 420), height: n.height + largeHeight, topRadius: 0, bottomRadius: 30)
+                return s(max(n.width + side * 2 + 100, largeBody), n.height + largeHeight, bottom: 34, shoulder: 16)
             }
         }
         switch mode {
         case .compact:
             return empty ? IslandSize(width: 96, height: 24, topRadius: 12, bottomRadius: 12)
-                         : IslandSize(width: 236, height: 32, topRadius: 16, bottomRadius: 16)
+                         : IslandSize(width: 204, height: 32, topRadius: 16, bottomRadius: 16)
         case .expanded:
-            return IslandSize(width: 380, height: bannerHeight + 8, topRadius: 30, bottomRadius: 30)
+            return IslandSize(width: expandedBody, height: bannerHeight + 6, topRadius: 32, bottomRadius: 32)
         case .large:
-            return IslandSize(width: 420, height: largeHeight + 10, topRadius: 30, bottomRadius: 30)
+            return IslandSize(width: largeBody, height: headerHeight + largeHeight, topRadius: 34, bottomRadius: 34)
         }
     }
 
@@ -287,21 +305,37 @@ enum IslandGeometry {
         return NSRect(x: (mid - s.width / 2).rounded(), y: (top - s.height).rounded(), width: s.width, height: s.height)
     }
 
-    /// Bingkai panel: pil + ruang bayangan di samping dan bawah (atas rata dengan pil).
-    static func panelFrame(_ pill: NSRect) -> NSRect {
-        NSRect(x: pill.minX - shadowPad, y: pill.minY - shadowPad, width: pill.width + shadowPad * 2, height: pill.height + shadowPad)
+    /// Bingkai panel: pil + ruang di samping dan bawah (atas rata dengan pil). Lebar selalu genap dan posisi x
+    /// dibulatkan dengan cara yang sama untuk semua keadaan, jadi pusat pil tidak bergeser setengah poin saat morph.
+    static func panelFrame(_ s: IslandSize, screen: IslandScreen) -> NSRect {
+        let mid = screen.notchMidX ?? screen.frame.midX
+        let top = (screen.notch != nil ? screen.frame.maxY : screen.frame.maxY - screen.menuBarHeight - gap).rounded()
+        let w = (s.width / 2).rounded(.up) * 2 + shadowPad * 2
+        let h = s.height.rounded(.up) + shadowPad
+        return NSRect(x: (mid - w / 2).rounded(.down), y: top - h, width: w, height: h)
+    }
+
+    /// Ukuran tetap hosting view di dalam panel: cukup untuk keadaan terbesar (kartu besar dengan semua baris) plus
+    /// ruang overshoot. Lebar genap supaya tetap berpusat persis.
+    static func hostSize(_ screen: IslandScreen) -> NSSize {
+        let big = size(.large, empty: false, screen: screen,
+                       largeHeight: largeHeight(info: true, alerts: IslandRules.maxAlertRows + 1))
+        let f = panelFrame(big, screen: screen)
+        return NSSize(width: f.width + 40, height: f.height + 40)
     }
 
     // Tinggi bagian kartu besar (IslandLargeView memakai angka yang sama).
-    static let largePad: CGFloat = 14
-    static let largeSpacing: CGFloat = 10
-    static let taskHeight: CGFloat = 50
-    static let timerHeight: CGFloat = 40
-    static let infoHeight: CGFloat = 42
-    static let alertHeader: CGFloat = 16
-    static let alertRow: CGFloat = 30
+    static let largePadTop: CGFloat = 10
+    static let largePadBottom: CGFloat = 20
+    static let largePadH: CGFloat = 22
+    static let largeSpacing: CGFloat = 16
+    static let taskHeight: CGFloat = 66
+    static let timerHeight: CGFloat = 52
+    static let infoHeight: CGFloat = 54
+    static let alertHeader: CGFloat = 22
+    static let alertRow: CGFloat = 34
 
-    /// Tinggi isi kartu besar (di bawah notch bila ada).
+    /// Tinggi isi kartu besar di bawah notch (dengan notch) / di bawah baris tanggal (tanpa notch).
     static func largeHeight(info: Bool, alerts: Int) -> CGFloat {
         var parts: [CGFloat] = [taskHeight, timerHeight]
         if info { parts.append(infoHeight) }
@@ -309,6 +343,6 @@ enum IslandGeometry {
             let rows = min(alerts, IslandRules.maxAlertRows) + (alerts > IslandRules.maxAlertRows ? 1 : 0)
             parts.append(alertHeader + CGFloat(rows) * alertRow)
         }
-        return parts.reduce(0, +) + largeSpacing * CGFloat(parts.count - 1) + largePad * 2
+        return parts.reduce(0, +) + largeSpacing * CGFloat(parts.count - 1) + largePadTop + largePadBottom
     }
 }

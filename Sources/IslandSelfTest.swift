@@ -110,22 +110,40 @@ enum IslandSelfTest {
             return (s, IslandGeometry.pillRect(s, screen: sc))
         }
         let (ne, nr) = g(.compact, notchScreen, empty: true)
-        expect(ne.width == 185 && ne.height == 32 && nr.maxY == 982 && abs(nr.midX - 756) <= 0.5, "notch, kosong: sama persis dengan notch")
+        expect(ne.body == 185 && ne.height == 32 && ne.shoulder > 0 && nr.maxY == 982 && abs(nr.midX - 756) <= 0.5,
+               "notch, kosong: badan pil sama persis dengan notch (+ bahu cekung kecil)")
         let (nc, ncr) = g(.compact, notchScreen)
-        expect(nc.width == 185 + IslandGeometry.side * 2 && nc.height == 32 && nc.topRadius == 0 && abs(ncr.midX - 756) <= 0.5 && ncr.maxY == 982,
-               "notch, kompak: isi kiri-kanan notch, menempel di tepi atas")
+        expect(nc.body == 185 + IslandGeometry.side * 2 && nc.height == 32 && nc.topRadius == 0 && nc.shoulder > 0
+               && abs(ncr.midX - 756) <= 0.5 && ncr.maxY == 982,
+               "notch, kompak: isi kiri-kanan notch, tepi atas rata menempel di tepi layar, bahu cekung")
         let (nx2, _) = g(.expanded, notchScreen), (nl, _) = g(.large, notchScreen)
-        expect(nx2.width >= 380 && nx2.height == 32 + IslandGeometry.bannerHeight && nl.width >= 420 && nl.height == 32 + lh && nl.topRadius == 0,
-               "notch, melebar/besar: tumbuh ke bawah dari notch")
+        expect(nx2.body >= 380 && nx2.height == 32 + IslandGeometry.bannerHeight && nl.body >= 440 && nl.height == 32 + lh && nl.topRadius == 0
+               && nc.shoulder < nx2.shoulder && nx2.shoulder <= nl.shoulder && nc.bottomRadius < nx2.bottomRadius && nx2.bottomRadius <= nl.bottomRadius,
+               "notch, melebar/besar: tumbuh ke bawah dari notch, bahu dan sudut bawah membesar")
         let (pe, per) = g(.compact, plain, empty: true)
-        expect(pe.width < 120 && pe.topRadius == pe.height / 2 && abs(per.midX + 960) <= 0.5 && per.maxY == 1080 - 24 - IslandGeometry.gap,
+        expect(pe.width < 120 && pe.topRadius == pe.height / 2 && pe.shoulder == 0 && abs(per.midX + 960) <= 0.5 && per.maxY == 1080 - 24 - IslandGeometry.gap,
                "tanpa notch, kosong: pil kecil di tengah, tepat di bawah menu bar")
         let (pc, _) = g(.compact, plain), (pl, plr) = g(.large, plain)
-        expect(pc.width > pe.width && pc.bottomRadius == pc.height / 2 && pl.width == 420 && plr.maxY == per.maxY, "tanpa notch: kompak/besar di posisi yang sama")
+        expect(pc.width > pe.width && pc.bottomRadius == pc.height / 2 && pl.width == IslandGeometry.largeBody && pl.shoulder == 0
+               && pl.topRadius == pl.bottomRadius && plr.maxY == per.maxY, "tanpa notch: kapsul mengambang, kompak/besar di posisi yang sama")
         var hidden = plain; hidden.menuBarHeight = 0
         expect(g(.compact, hidden).1.maxY == 1080 - IslandGeometry.gap, "menu bar disembunyikan -> dekat tepi atas")
-        let pf = IslandGeometry.panelFrame(ncr)
-        expect(pf.maxY == ncr.maxY && pf.contains(ncr) && pf.midX == ncr.midX, "panel = pil + ruang bayangan (atas rata)")
+        var mids: Set<CGFloat> = []
+        for sc in [notchScreen, plain] {
+            for md in IslandMode.allCases {
+                for empty in [false, true] where md == .compact || !empty {
+                    let (sz, r) = g(md, sc, empty: empty)
+                    let pf = IslandGeometry.panelFrame(sz, screen: sc)
+                    let ok = pf.maxY == r.maxY && pf.minX <= r.minX - 8 && pf.maxX >= r.maxX + 8 && pf.minY <= r.minY - 8
+                        && Int(pf.width) % 2 == 0 && pf.minX == pf.minX.rounded()
+                    expect(ok, "panel \(sc.notch == nil ? "tanpa" : "dengan") notch \(md.title)\(empty ? " kosong" : ""): pil + ruang overshoot, atas rata, lebar genap")
+                    mids.insert(pf.midX - (sc.notchMidX ?? sc.frame.midX))
+                }
+            }
+        }
+        expect(mids.count == 1, "pusat panel sama di semua keadaan (pil tidak bergeser saat morph)")
+        expect(IslandRules.hoverIn >= 0.1 && IslandRules.hoverIn <= 0.15 && IslandRules.hoverOut >= 0.25 && IslandRules.hoverOut <= 0.35,
+               "hover: masuk tertunda ±120 ms, keluar dengan tenggang ±300 ms")
         expect(IslandGeometry.largeHeight(info: false, alerts: 0) < IslandGeometry.largeHeight(info: true, alerts: 0)
                && IslandGeometry.largeHeight(info: true, alerts: 9) == IslandGeometry.largeHeight(info: true, alerts: 5),
                "kartu besar: tinggi ikut isi, daftar peringatan maks \(IslandRules.maxAlertRows) baris + \"lagi\"")
@@ -141,8 +159,10 @@ enum IslandSelfTest {
         center.setScreen(plain)
         center.refresh()
         expect(center.mode == .compact && center.size.width < 120, "center: mulai kompak, pil kecil")
+        let b0 = center.bounce
         center.push([ev(.taskStatus, "a"), ev(.pmMessage, "b")])
         expect(center.mode == .expanded && center.banner?.id == "b" && center.bannerExtra == 1, "center: kejadian -> melebar, yang terbaru + \"+1\"")
+        expect(center.bounce == b0 + 1, "center: kejadian baru -> pil memantul sekali")
         RunLoop.main.run(until: Date().addingTimeInterval(IslandRules.expandSeconds + 0.3))
         expect(center.mode == .compact && center.banner == nil, "center: kembali kompak setelah \(Int(IslandRules.expandSeconds)) dtk")
         center.setHover(true)
@@ -210,7 +230,7 @@ enum IslandSelfTest {
         expect(p.collectionBehavior.contains(.canJoinAllSpaces) && p.collectionBehavior.contains(.stationary)
                && p.collectionBehavior.contains(.ignoresCycle), "ikut semua Space, tidak di Mission Control / siklus jendela")
         let pill = IslandGeometry.pillRect(c.center.size, screen: sc)
-        expect(p.frame == IslandGeometry.panelFrame(pill), "bingkai panel = pil + ruang bayangan")
+        expect(p.frame == IslandGeometry.panelFrame(c.center.size, screen: sc) && p.frame.contains(pill), "bingkai panel = pil + ruang overshoot")
         if sc.notch != nil {
             expect(pill.maxY == screen.frame.maxY && abs(pill.midX - (sc.notchMidX ?? 0)) < 0.5, "menempel di notch")
         } else {
@@ -223,14 +243,19 @@ enum IslandSelfTest {
         shot("live-expanded.png")
         c.center.pin()
         RunLoop.main.run(until: Date().addingTimeInterval(0.9))
-        let wantLarge = IslandGeometry.panelFrame(IslandGeometry.pillRect(c.center.size, screen: sc))
+        let wantLarge = IslandGeometry.panelFrame(c.center.size, screen: sc)
         expect(c.center.mode == .large && p.frame == wantLarge, "besar: panel pas \(p.frame) = \(wantLarge)")
         shot("live-large.png")
         c.center.setHover(false)
         RunLoop.main.run(until: Date().addingTimeInterval(0.6))
         expect(c.center.mode == .expanded, "keluar hover sebelum kejadian habis -> melebar lagi")
-        RunLoop.main.run(until: Date().addingTimeInterval(IslandRules.expandSeconds - 1.5))
-        let wantCompact = IslandGeometry.panelFrame(IslandGeometry.pillRect(c.center.size, screen: sc))
+        let deadline = Date().addingTimeInterval(IslandRules.expandSeconds)
+        while c.center.mode != .compact && Date() < deadline { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        let mid = p.frame
+        RunLoop.main.run(until: Date().addingTimeInterval(IslandRules.settle + 0.2))
+        expect(mid.height > IslandGeometry.panelFrame(c.center.size, screen: sc).height,
+               "kompak lagi: panel tetap besar selama morph (pil tidak terpotong)")
+        let wantCompact = IslandGeometry.panelFrame(c.center.size, screen: sc)
         expect(c.center.mode == .compact && p.frame == wantCompact, "kembali kompak: panel mengecil setelah animasi \(p.frame) = \(wantCompact)")
         c.stop()
         RunLoop.main.run(until: Date().addingTimeInterval(0.4))

@@ -217,7 +217,7 @@ struct IslandShowcase: View {
     static let notchScreen = IslandScreen(frame: NSRect(x: 0, y: 0, width: 1512, height: 982), menuBarHeight: 32,
                                           notch: NSSize(width: 185, height: 32), notchMidX: 756)
     static let plainScreen = IslandScreen(frame: NSRect(x: 0, y: 0, width: 1920, height: 1080), menuBarHeight: 24)
-    static let canvas: CGFloat = 520
+    static let canvas: CGFloat = 540
 
     struct Row: Identifiable {
         let mode: IslandMode
@@ -277,20 +277,26 @@ struct IslandShowcase: View {
         .background(ScreenshotPage.backdrop(kind))
     }
 
-    /// Potongan atas layar: menu bar tembus pandang + island.
+    /// Potongan atas layar: menu bar tembus pandang + island. Dengan notch: notch fisik digambar hitam di bawah pil
+    /// (pil menutupinya persis, seperti di layar sungguhan).
     private func screenTop(_ c: IslandCenter, notch: Bool) -> some View {
         let sc = notch ? Self.notchScreen : Self.plainScreen
         let top = notch ? 0 : sc.menuBarHeight + IslandGeometry.gap
         return ZStack(alignment: .top) {
             Rectangle().fill(Color.white.opacity(kind == .anime ? 0.12 : 0.45)).frame(height: sc.menuBarHeight)
                 .overlay(alignment: .leading) {
-                    Text(notch ? "  Desk Widgets   File   Edit" : "  Desk Widgets   File   Edit   View")
-                        .font(.system(size: 11, weight: .medium)).foregroundStyle(kind == .anime ? .white.opacity(0.7) : .black.opacity(0.6))
+                    Text("  Desk Widgets   File   Edit").font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(kind == .anime ? .white.opacity(0.7) : .black.opacity(0.6))
                 }
+            if let n = sc.notch {
+                UnevenRoundedRectangle(bottomLeadingRadius: 8, bottomTrailingRadius: 8, style: .continuous)
+                    .fill(Color.black).frame(width: n.width, height: n.height)
+            }
             IslandView(center: c, timer: timer, audit: audit, kindOverride: kind)
+                .environment(\.islandStill, true)
                 .padding(.top, top)
         }
-        .frame(width: Self.canvas, height: c.size.height + top + IslandGeometry.shadowPad + 6, alignment: .top)
+        .frame(width: Self.canvas, height: c.size.height + top + 22, alignment: .top)
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(alignment: .bottomTrailing) {
             Text(notch ? "dengan notch" : "tanpa notch").font(.system(size: 9.5, weight: .semibold, design: .rounded))

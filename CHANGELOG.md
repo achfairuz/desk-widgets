@@ -4,11 +4,25 @@
 
 ### Dynamic Island (native macOS app)
 
+- Redesign so it looks like part of the hardware: pure black, no outline in any theme (the Comic yellow outline and
+  the Anime accent outline are gone), no coloured shadow. With a notch the top edge sits flat on the screen edge,
+  the top corners curve inwards like the MacBook notch and the bottom corners are continuous; without a notch it is
+  a floating black capsule.
+- Motion: one spring (response 0.46, damping 0.76) for width, height and corner radii; content enters with blur +
+  scale + fade (the large card's parts staggered) and exits faster; a new event makes the pill bounce before it
+  expands; hover in after 120 ms, out after a 300 ms grace. The panel is resized before it grows and after the
+  spring settles, and its content view is pinned to the top centre, so the pill is never clipped and does not jump a
+  frame. Reduce motion turns it all off; nothing animates while idle.
+- Layout: compact = status icon + task number left of the notch, timer (or clock) right of it. Large card: no more
+  header row repeating the compact content; date and today's progress sit beside the notch, the task title wraps to
+  two lines instead of being cut, a large SF Rounded timer with round buttons, the last PM message (two lines) and
+  the alerts. SF Pro / SF Rounded hierarchy with soft grey secondary text; the theme accent only on icons, progress
+  and buttons.
 - New: an iPhone-style black pill at the top centre of the main screen. On a Mac with a notch it hangs from the notch
   (width from `NSScreen.auxiliaryTopLeftArea` / `auxiliaryTopRightArea`, height from `safeAreaInsets`) with its
   content left and right of it; without a notch it sits just below the menu bar. Non-activating panel above the menu
   bar, on every Space, not in Mission Control / ⌘Tab; it follows screen changes.
-- Three states that morph with a spring (width, height, corner radius; content cross-fades):
+- Three states that morph with a spring (width, height, corner radius; content blurs and fades in):
   - **compact** (idle): running task on the left, time left on the timer (rolling digits) or the clock on the right;
     nothing to show = a small pill.
   - **expanded** for 4 seconds on a new event: timer finished, task status changed, PM news (`deskctl notify` /
@@ -17,7 +31,7 @@
   - **large** on hover or click: running task + today's progress, timer with start / pause / reset, last PM message,
     and the alerts, each opening the existing action (PM dialog popup, **Buka pane**, the PR, the task detail).
 - Follows the profile (`marketing` / `design`: timer, manual tasks and a reminder 10 minutes before the next calendar
-  event; no PM, agents or PRs) and the theme (accent, fonts, a thick outline in Comic; the pill stays black).
+  event; no PM, agents or PRs) and the theme (accent on icons, progress and buttons; fonts; the pill stays black with no outline).
   Honours **Reduce motion**; nothing animates while idle.
 - Uses the existing stores and watchers (no new polling); system notifications for the same events stay.
 - On by default for old and new configs, in every profile. Menu bar item **Dynamic Island**, or

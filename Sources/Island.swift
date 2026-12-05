@@ -22,6 +22,8 @@ final class IslandCenter: ObservableObject {
     @Published private(set) var dismissed: Set<String> = []
     @Published private(set) var profile: ProfileKind
     @Published private(set) var timerActive = false
+    /// Naik tiap kejadian baru: pil memantul sedikit sebelum melebar (IslandView).
+    @Published private(set) var bounce = 0
 
     let timer: TimerStore
     let audit: AuditStore
@@ -184,6 +186,7 @@ final class IslandCenter: ObservableObject {
         guard let last = ok.last else { return }
         transient = last
         transientExtra = ok.count - 1
+        bounce &+= 1
         transientUntil = Date().addingTimeInterval(IslandRules.expandSeconds)
         collapseWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
@@ -196,7 +199,8 @@ final class IslandCenter: ObservableObject {
         refresh()
     }
 
-    /// Hover dengan jeda singkat (lewat sebentar ke menu bar tidak membuka kartu).
+    /// Hover masuk tertunda ±120 ms (lewat sebentar ke menu bar tidak membuka kartu), keluar dengan tenggang ±300 ms
+    /// (keluar-masuk tepi pil tidak membuat kartu berkedip).
     func setHover(_ on: Bool) {
         hoverWork?.cancel()
         let w = DispatchWorkItem { [weak self] in
@@ -206,7 +210,7 @@ final class IslandCenter: ObservableObject {
             self.refresh()
         }
         hoverWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + (on ? 0.18 : 0.3), execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (on ? IslandRules.hoverIn : IslandRules.hoverOut), execute: w)
     }
 
     /// Klik pil kompak / melebar: langsung kartu besar.
@@ -306,6 +310,7 @@ final class IslandHostingView<Content: View>: NSHostingView<Content> {
 final class IslandController {
     let center: IslandCenter
     private var panel: IslandPanel?
+    private var host: NSView?
     private var shrinkWork: DispatchWorkItem?
     private var screenObserver: NSObjectProtocol?
 
@@ -323,9 +328,16 @@ final class IslandController {
         center.onLayout = { [weak self] in self?.place() }
         center.start()
         let p = IslandPanel()
+        // Hosting view berukuran tetap (sebesar keadaan terbesar), disematkan ke tepi atas-tengah panel: mengubah
+        // bingkai panel hanya memotong area yang tampil, isi tidak ditata ulang dan tidak melompat satu frame.
         let host = IslandHostingView(rootView: IslandView(center: center, timer: center.timer, audit: center.audit))
         host.sizingOptions = []
-        p.contentView = host
+        host.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin]
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 100, height: 30))
+        root.autoresizesSubviews = true
+        root.addSubview(host)
+        p.contentView = root
+        self.host = host
         panel = p
         place(force: true)
         p.alphaValue = 0
@@ -347,6 +359,7 @@ final class IslandController {
         center.onLayout = nil
         shrinkWork?.cancel()
         if let o = screenObserver { NotificationCenter.default.removeObserver(o); screenObserver = nil }
+        host = nil
         let close = { p.orderOut(nil); p.contentView = nil }
         if Motion.reduced { close() } else {
             NSAnimationContext.runAnimationGroup({ $0.duration = Motion.fadeOut; p.animator().alphaValue = 0 },
@@ -361,24 +374,36 @@ final class IslandController {
         place(force: true)
     }
 
-    /// Bingkai panel mengikuti pil. Membesar: langsung (pil beranimasi di dalamnya). Mengecil: bingkai lama dipakai
-    /// selama animasi, baru dikecilkan setelahnya, supaya pil tidak terpotong.
+    /// Bingkai panel mengikuti pil. Membesar: panel langsung dibuat sebesar gabungan lama+baru sebelum morph mulai
+    /// (pil beranimasi di dalamnya, tidak terpotong; ruang `shadowPad` menampung overshoot pegas). Mengecil: bingkai
+    /// lama dipakai sampai pegas selesai, baru dikecilkan. Atas dan pusat panel tidak pernah bergeser, jadi pil tidak
+    /// melompat saat bingkai berubah.
     private func place(force: Bool = false) {
         guard let p = panel else { return }
-        let target = IslandGeometry.panelFrame(IslandGeometry.pillRect(center.size, screen: center.screen))
+        let target = IslandGeometry.panelFrame(center.size, screen: center.screen)
         shrinkWork?.cancel()
         if force || Motion.reduced || !p.isVisible {
             p.setFrame(target, display: true)
+            pinHost()
             return
         }
         let union = p.frame.union(target)
-        if union != p.frame { p.setFrame(union, display: true) }
+        if union != p.frame { p.setFrame(union, display: false) }
         guard union != target else { return }
         let w = DispatchWorkItem { [weak self, weak p] in
             guard let p, self?.panel === p else { return }
             p.setFrame(target, display: true)
         }
         shrinkWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + IslandRules.settle, execute: w)
+    }
+
+    /// Hosting view: ukuran tetap terbesar, atas rata dengan panel, berpusat. Selanjutnya autoresizing menjaganya.
+    private func pinHost() {
+        guard let p = panel, let host, let root = p.contentView else { return }
+        let size = IslandGeometry.hostSize(center.screen)
+        let b = root.bounds
+        let f = NSRect(x: ((b.width - size.width) / 2).rounded(), y: b.height - size.height, width: size.width, height: size.height)
+        if host.frame != f { host.frame = f }
     }
 }
