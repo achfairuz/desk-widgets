@@ -124,15 +124,20 @@ struct TimerWidget: View {
                                             center: .center),
                             style: StrokeStyle(lineWidth: 12, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                        .animation(.linear(duration: 0.25), value: store.progress)
+                        .animation(Motion.anim(.linear(duration: 0.25)), value: store.progress)
                     VStack(spacing: 0) {
                         Text(timeText)
                             .font(Theme.font(26, .bold))
                             .monospacedDigit()
                             .foregroundStyle(p.ink)
+                            .contentTransition(.numericText(countsDown: true))
+                            .animation(Motion.anim(Motion.value), value: timeText)
                         Text(store.finished ? "selesai! 🎉" : (store.running ? "fokus ✦" : "siap?"))
                             .font(Theme.font(11, .semibold))
                             .foregroundStyle(p.accent)
+                            .contentTransition(.opacity)
+                            .animation(Motion.anim(Motion.value), value: store.running)
+                            .animation(Motion.anim(Motion.value), value: store.finished)
                     }
                 }
                 .frame(width: 118, height: 118)
@@ -186,5 +191,6 @@ struct TimerWidget: View {
                 .background(Circle().fill(p.soft))
         }
         .buttonStyle(.plain)
+        .hoverRow(p.accentSoft.opacity(0.45), radius: 11)
     }
 }

@@ -26,7 +26,31 @@
 - `deskctl links`, `deskctl kpi`, `deskctl palette` (list / add / remove …); `deskctl config show` prints the
   profile; `config set profile.name` rejects unknown names.
 - `DeskWidgets --selftest profiles`, and `--render-screenshots <folder> --profile <name|all>`.
+- The new widgets and manual Tasks use the same drag handles as the other cards (header / caption box and the empty
+  parts of the card), lift and snap while dragged, follow **Kunci posisi**, and fade in / out when a profile switch
+  adds or removes them. `--selftest drag` covers them too: hit-testing in all three themes, and synthetic mouse
+  events (header drag moves the window, lock holds it, the add button and text fields still take their clicks).
 - Web UI and desktop app: unchanged, they ignore the new keys (profiles there come later).
+
+### Native macOS app: widgets can be dragged again, with drag polish and animations
+
+- Fix: in the Pastel and Anime themes a widget could no longer be moved. The drag handle was an AppKit view placed
+  *behind* the card header (`.background` under a `.contentShape`), and SwiftUI's hosting view took the click before
+  it reached that view, so the drag never started. The handle is now an overlay on the header, and the empty parts of
+  a card (Comic: panel / speech bubble) are draggable too. Buttons, text fields, scrolling and the emulator mirror
+  keep their clicks.
+- Dragging is now done by the app itself instead of `performDrag`: the card lifts slightly (scale + larger shadow),
+  snaps to the screen edges and to the edges of nearby widgets within 8 pt (hold ⌘ to move freely, haptic tick on
+  trackpads), and the handle shows an open / closed hand. Positions are still saved per theme.
+- New menu bar item **Kunci posisi** (off by default, remembered): widgets cannot be moved by accident. "Reset
+  posisi" still works while locked.
+- Animations, all one-shot so nothing runs while the desktop is idle: widgets fade + scale in when enabled, shown or
+  after a theme change and fade out when hidden or disabled; hover feedback on cards, pill / sticker buttons and
+  audit rows; timer digits roll (`numericText`); the audit status chip pops when a task changes status. All of them
+  are off when macOS "Reduce motion" is on.
+- `DeskWidgets --selftest drag`: snap rules, hit-testing of the drag handle in all three themes, and synthetic mouse
+  events through `NSWindow.sendEvent` on off-screen windows (drag moves the window, lock holds it, a button on the
+  card still clicks).
 
 ### "Conflict" badge for PRs that conflict with their base branch
 

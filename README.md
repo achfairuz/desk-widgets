@@ -65,6 +65,48 @@ lives in a terminal you are not always looking at. DeskWidgets puts it on your d
 | **Agents waiting** (`agents`) | Popup when *another* agent (Claude Code in a herdr pane) waits for you: folder trust, a permission prompt, or a question. [More](#agents-waiting-for-you) |
 | **herdr** (`herdr`) | Opens/focuses herdr in Terminal (native macOS app, herdr backend only). |
 | **Emulator** (`emulator`) | Live mirror of an Android emulator via `adb` (native macOS app, off by default). |
+| **Quick links** (`links`) | *Tautan Cepat*: sites, documents and apps opened with one click; add and remove them in the widget or with `deskctl links` (native macOS app, Marketing profile). |
+| **Targets / KPI** (`kpi`) | A few numbers, target vs. achieved, with progress bars; edited in the widget or with `deskctl kpi` (native macOS app, Marketing profile). |
+| **Colour palettes** (`palette`) | *Palet Warna*: several palettes; click a swatch to copy its hex, add colours from a hex or the system colour picker, or with `deskctl palette` (native macOS app, Design profile). |
+| **Moodboard** (`moodboard`) | Grid of the images in a folder you choose; click to open one (native macOS app, Design profile). |
+
+### Profiles (native macOS app)
+
+Not everyone runs a PM/AI session. A **profile** picks the widget set, the default layout and whether the app talks
+to a PM session at all. Switch from the menu bar (**Profil**) or with `deskctl config set profile.name marketing`;
+the app follows within a few seconds, no restart.
+
+| Profile | Widgets by default | Connected to the PM/AI session |
+|---|---|---|
+| `developer` (default) | Tasks, Calendar, Schedule, Timer, Notes, Prompt, PM dialog, herdr | Yes: exactly as before |
+| `marketing` | Tasks (manual), Calendar, Schedule, Notes, Timer, Quick links, Targets/KPI | No |
+| `design` | Tasks (manual), Notes, Timer, Colour palettes, Moodboard | No |
+
+- Outside `developer` there is no Prompt, herdr, emulator, PM/agent popup or PR conflict check, and their watchers
+  stop (nothing polls herdr, `gh` or `pm-messages.json`).
+- **Tasks in manual mode** (widget title "Tugas"): type a task and press ↩, click the status chip to go
+  *belum → berjalan → selesai*, delete with the bin (click twice). PR and PM columns/buttons are hidden. It is the
+  same `audit.json`, so `deskctl audit …` keeps working; unlike `deskctl audit start`, a click does not start the
+  timer or create a calendar block.
+- Each profile has its own enabled list (`widgets.byProfile.<name>`, changed by the Widget menu or
+  `deskctl config enable-widget`/`disable-widget` while that profile is active) and its own saved positions per
+  theme. `developer` keeps using `widgets.enabled`, so an existing config behaves exactly as before.
+- Data of the new widgets are plain JSON files in the data folder, written atomically and reloaded when they change:
+  `links.json`, `kpi.json`, `palette.json`; the moodboard folder is `moodboard.dir` in `config.json`.
+- The web UI and the desktop app do not have profiles yet; they ignore these keys.
+
+```bash
+deskctl config set profile.name marketing          # developer | marketing | design
+deskctl links add "Meta Ads" business.facebook.com # also: mailto:…, /Applications/Figma.app, ~/Documents/brief.pdf
+deskctl kpi add "Leads" 1000 640 leads             # label, target, achieved, unit
+deskctl kpi set Leads +25                          # or an absolute number; `kpi target Leads 1200`
+deskctl palette new "Brand" "#FF8FB8" 5B4A6B       # then: palette add Brand "#FFE38A"
+deskctl config set moodboard.dir ~/Pictures/moodboard
+```
+
+`DeskWidgets --selftest profiles` checks the profile rules headlessly, and
+`DeskWidgets --render-screenshots <folder> --profile <developer|marketing|design|all>` renders each profile
+(`macos-<profile>-<theme>.png`).
 
 ### Platform support
 
@@ -289,48 +331,6 @@ the PM uses the board from the first message:
 - Add every new task I give you: `deskctl audit add "<area>" "<task>" <Tinggi|Sedang|Rendah> <minutes>`.
 - …
 ```
-| **Quick links** (`links`) | *Tautan Cepat*: sites, documents and apps opened with one click; add and remove them in the widget or with `deskctl links` (native macOS app, Marketing profile). |
-| **Targets / KPI** (`kpi`) | A few numbers, target vs. achieved, with progress bars; edited in the widget or with `deskctl kpi` (native macOS app, Marketing profile). |
-| **Colour palettes** (`palette`) | *Palet Warna*: several palettes; click a swatch to copy its hex, add colours from a hex or the system colour picker, or with `deskctl palette` (native macOS app, Design profile). |
-| **Moodboard** (`moodboard`) | Grid of the images in a folder you choose; click to open one (native macOS app, Design profile). |
-
-### Profiles (native macOS app)
-
-Not everyone runs a PM/AI session. A **profile** picks the widget set, the default layout and whether the app talks
-to a PM session at all. Switch from the menu bar (**Profil**) or with `deskctl config set profile.name marketing`;
-the app follows within a few seconds, no restart.
-
-| Profile | Widgets by default | Connected to the PM/AI session |
-|---|---|---|
-| `developer` (default) | Tasks, Calendar, Schedule, Timer, Notes, Prompt, PM dialog, herdr | Yes: exactly as before |
-| `marketing` | Tasks (manual), Calendar, Schedule, Notes, Timer, Quick links, Targets/KPI | No |
-| `design` | Tasks (manual), Notes, Timer, Colour palettes, Moodboard | No |
-
-- Outside `developer` there is no Prompt, herdr, emulator, PM/agent popup or PR conflict check, and their watchers
-  stop (nothing polls herdr, `gh` or `pm-messages.json`).
-- **Tasks in manual mode** (widget title "Tugas"): type a task and press ↩, click the status chip to go
-  *belum → berjalan → selesai*, delete with the bin (click twice). PR and PM columns/buttons are hidden. It is the
-  same `audit.json`, so `deskctl audit …` keeps working; unlike `deskctl audit start`, a click does not start the
-  timer or create a calendar block.
-- Each profile has its own enabled list (`widgets.byProfile.<name>`, changed by the Widget menu or
-  `deskctl config enable-widget`/`disable-widget` while that profile is active) and its own saved positions per
-  theme. `developer` keeps using `widgets.enabled`, so an existing config behaves exactly as before.
-- Data of the new widgets are plain JSON files in the data folder, written atomically and reloaded when they change:
-  `links.json`, `kpi.json`, `palette.json`; the moodboard folder is `moodboard.dir` in `config.json`.
-- The web UI and the desktop app do not have profiles yet; they ignore these keys.
-
-```bash
-deskctl config set profile.name marketing          # developer | marketing | design
-deskctl links add "Meta Ads" business.facebook.com # also: mailto:…, /Applications/Figma.app, ~/Documents/brief.pdf
-deskctl kpi add "Leads" 1000 640 leads             # label, target, achieved, unit
-deskctl kpi set Leads +25                          # or an absolute number; `kpi target Leads 1200`
-deskctl palette new "Brand" "#FF8FB8" 5B4A6B       # then: palette add Brand "#FFE38A"
-deskctl config set moodboard.dir ~/Pictures/moodboard
-```
-
-`DeskWidgets --selftest profiles` checks the profile rules headlessly, and
-`DeskWidgets --render-screenshots <folder> --profile <developer|marketing|design|all>` renders each profile
-(`macos-<profile>-<theme>.png`).
 
 ## Configuration
 
@@ -546,7 +546,14 @@ cd desk-widgets
 ./build.sh                                  # -> build/DeskWidgets.app
 ./build.sh --install                        # build and copy to /Applications
 DESKWIDGETS_HOME=$(mktemp -d) build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest config   # headless checks
+DESKWIDGETS_HOME=$(mktemp -d) build/DeskWidgets.app/Contents/MacOS/DeskWidgets --selftest drag     # widget dragging
 ```
+
+Moving widgets (native macOS app): drag a card by its header (Comic theme: the caption box) or by an empty part of
+the card. While you drag, the card lifts slightly and snaps to the screen edges and to the edges of nearby widgets
+(within 8 pt; hold ⌘ to move freely). Positions are saved per theme. Menu bar → **Kunci posisi** locks all widgets
+in place; **Reset posisi** still works while locked. Animations are short and one-shot (nothing runs while idle) and
+are turned off by System Settings → Accessibility → Display → **Reduce motion**.
 
 The bundle id defaults to `io.github.deskwidgets.DeskWidgets` (override with `DESKWIDGETS_BUNDLE_ID`); an existing
 install keeps its id so permissions and window positions survive upgrades.

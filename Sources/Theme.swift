@@ -34,20 +34,6 @@ enum Theme {
     static let idLocale = Locale(identifier: "id_ID")
 }
 
-/// Area yang bisa di-drag untuk menggeser jendela widget.
-struct DragHandle: NSViewRepresentable {
-    final class HandleView: NSView {
-        override func mouseDown(with event: NSEvent) {
-            window?.makeKey()
-            window?.performDrag(with: event)
-        }
-        override var mouseDownCanMoveWindow: Bool { true }
-        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-    }
-    func makeNSView(context: Context) -> NSView { HandleView() }
-    func updateNSView(_ nsView: NSView, context: Context) {}
-}
-
 // MARK: - Tema
 
 enum ThemeKind: String, CaseIterable {
@@ -176,12 +162,16 @@ final class ThemeManager: ObservableObject {
     }
 }
 
-/// Menyuntikkan palet aktif ke widget; berubah langsung saat tema diganti.
+/// Menyuntikkan palet aktif ke widget; berubah langsung saat tema diganti. Di jendela widget juga memberi
+/// animasi muncul (fade + scale), efek terangkat saat digeser, dan muncul-ulang halus saat tema berganti.
 struct ThemedRoot<Content: View>: View {
     @ObservedObject var tm = ThemeManager.shared
+    @StateObject private var motion = WidgetMotion()
     let content: Content
     var body: some View {
         content.environment(\.palette, tm.palette)
+            .modifier(WidgetMotionEffect(motion: motion))
+            .onChange(of: tm.kind) { if motion.attached { motion.replayAppear() } }
     }
 }
 
@@ -210,9 +200,11 @@ struct CardBackground: View {
     }
 }
 
-/// Kartu dengan header (judul + emoji) yang juga menjadi pegangan drag.
+/// Kartu dengan header (judul + emoji) yang menjadi pegangan drag; area kosong kartu juga bisa digeser.
 struct WidgetCard<Content: View>: View {
     @Environment(\.palette) private var p
+    @Environment(\.widgetLifted) private var lifted
+    @State private var hover = false
     let emoji: String
     let title: String
     var accent: Color = Theme.pink
@@ -232,19 +224,23 @@ struct WidgetCard<Content: View>: View {
             }
             .padding(.horizontal, 2)
             .frame(height: 22)
-            .contentShape(Rectangle())
-            .background(DragHandle())
+            // Harus overlay: sebagai background, klik ditangkap teks/contentShape SwiftUI dan tidak pernah sampai
+            // ke view AppKit, sehingga widget tidak bisa digeser.
+            .overlay(DragHandle())
 
             content()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(16)
-        .background(CardBackground())
+        .background(CardBackground().overlay(DragHandle()))   // area kosong kartu (di belakang isi)
         .overlay(
             RoundedRectangle(cornerRadius: Theme.cardRadius, style: .continuous)
-                .strokeBorder(p.cardStroke, lineWidth: p.isAnime ? 1 : 1.5)
+                .strokeBorder(hover || lifted ? p.accentSoft.opacity(p.isAnime ? 0.7 : 1) : p.cardStroke,
+                              lineWidth: p.isAnime ? 1 : 1.5)
+                .allowsHitTesting(false)
         )
-        .shadow(color: p.shadow, radius: 9, x: 0, y: 4)
+        .shadow(color: p.shadow.opacity(lifted ? 1.5 : 1), radius: lifted ? 12 : 9, x: 0, y: lifted ? 6 : 4)
+        .trackHover($hover)
         .padding(Theme.shadowPad)
     }
 }
@@ -264,6 +260,7 @@ private struct PillLabel<L: View>: View {
     let fill: Color
     let selected: Bool
     let pressed: Bool
+    @State private var hover = false
     var body: some View {
         label
             .font(Theme.font(12, .semibold))
@@ -271,7 +268,10 @@ private struct PillLabel<L: View>: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
             .background(Capsule().fill(selected ? p.accent : fill))
+            .brightness(hover && !pressed ? (p.isAnime ? 0.08 : -0.04) : 0)
             .opacity(pressed ? 0.7 : 1)
-            .scaleEffect(pressed ? 0.96 : 1)
+            .scaleEffect(pressed ? 0.96 : (hover ? 1.04 : 1))
+            .animation(Motion.anim(Motion.hover), value: pressed)
+            .trackHover($hover)
     }
 }

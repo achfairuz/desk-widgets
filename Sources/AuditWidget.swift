@@ -128,7 +128,13 @@ struct AuditStatusChip: View {
     let item: AuditItem
 
     var body: some View {
-        if p.isComic { comic } else { classic }
+        // Status berubah: chip lama mengecil + pudar, chip baru muncul (sekali, tidak saat pertama tampil).
+        ZStack {
+            Group { if p.isComic { comic } else { classic } }
+                .id(item.status)
+                .transition(.scale(scale: 0.7).combined(with: .opacity))
+        }
+        .animation(Motion.anim(.spring(response: 0.3, dampingFraction: 0.7)), value: item.status)
     }
 
     private var classic: some View {
@@ -449,7 +455,9 @@ struct AuditWidget: View {
         v.contentShape(Rectangle())
             .onTapGesture { openDetail(it) }
             .background(HoverTracker { inside in
-                if inside { hovered = it.id } else if hovered == it.id { hovered = nil }
+                withAnimation(Motion.anim(Motion.hover)) {
+                    if inside { hovered = it.id } else if hovered == it.id { hovered = nil }
+                }
             })
     }
 
