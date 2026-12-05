@@ -1825,6 +1825,10 @@ def pane_alive(backend, pane, c=None):
             return False
         return None
     if backend == "tmux":
+        # DESKWIDGETS_DRY_RUN: tmux is not run (TmuxBackend only logs then), so the route does not depend on
+        # whether this machine has tmux installed or a tmux server running (e.g. a CI runner with neither).
+        if os.environ.get("DESKWIDGETS_DRY_RUN", "").strip().lower() in ("1", "true", "yes", "on"):
+            return None
         exe = tmux_exe(c)
         if not exe:
             return None

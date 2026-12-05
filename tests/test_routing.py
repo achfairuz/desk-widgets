@@ -182,6 +182,20 @@ class RoutingTest(DataDirTest):
         be, r = backends.routed(core.load_config(), origin={"backend": "tmux", "pane": "%7"})
         self.assertEqual((be.kind, be.target), ("tmux", "%7"))
 
+    def test_dry_run_tmux_origin_ignores_local_tmux(self):
+        # A machine with tmux but no tmux server (CI runners) must not turn the tmux origin into "gone".
+        fake = os.path.join(self.home, "tmux")
+        with open(fake, "w") as f:
+            f.write("#!/bin/sh\necho 'no server running' >&2\nexit 1\n")
+        os.chmod(fake, 0o755)
+        c = core.load_config()
+        c["terminal"]["tmuxPath"] = fake
+        core.save_config(c)
+        self.hook("UserPromptSubmit", "w1:p34", clear=True)
+        self.assertIsNone(core.pane_alive("tmux", "%7", core.load_config()))
+        r = core.route(core.load_config(), origin={"backend": "tmux", "pane": "%7"})
+        self.assertEqual((r["backend"], r["target"], r["source"]), ("tmux", "%7", "origin"))
+
     def test_sessions_cli(self):
         import subprocess
         import sys
