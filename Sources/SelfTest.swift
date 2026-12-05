@@ -19,6 +19,11 @@ import Foundation
 //              tanpa menulis state; `conflicts check`: cek sungguhan lewat gh (menulis pr-conflicts.json di folder data)
 // - drag     : drag widget (snap, hit-test pegangan di ketiga tema, event mouse buatan, kunci posisi); lihat
 //              DragSelfTest.swift. Jendela offscreen, mouse sungguhan tidak disentuh
+// - routing  : rute balasan ke pane asal / sesi PM aktif / terminal.target (follow active|fixed), popup hook per
+//              pane, fallback pane yang ditutup; murni (tanpa herdr), file sementara di folder temp
+// - route [send <teks> | answer <teks>]: rute sungguhan dari pm-sessions.json / pm-hook-event.json di folder data
+//              (cek pane lewat herdr). `send`: kirim seperti widget Prompt; `answer`: balas popup hook terbaru ke
+//              pane asalnya. Untuk uji dengan DESKWIDGETS_HOME sementara + pane uji
 // - island   : aturan Dynamic Island (kejadian yang melebarkan, kembali kompak, isi per profil, posisi/lebar
 //              dengan dan tanpa notch, config default nyala); lihat IslandSelfTest.swift
 enum SelfTest {
@@ -55,6 +60,34 @@ enum SelfTest {
             print("message   : \(PromptStore.message(item: "7", text: "halo\nbaris 2", images: ["/tmp/a b.png"]).debugDescription)")
         case "profiles":
             return profiles()
+        case "routing":
+            return routing()
+        case "route":
+            let sessions = PMRouter.readSessions()
+            for (i, s) in sessions.enumerated() { print("\(i == 0 ? "*" : " ") \(s.pane) \(s.backend.rawValue) \(s.label)") }
+            let parts = arg.split(separator: " ", maxSplits: 1).map(String.init)
+            if parts.first == "answer" {
+                let b = Backends.current(c)
+                guard let d = PMDialogWatcher.pickHook(PMDialogWatcher.readHookEvents(), mode: "always", canRead: b.canRead,
+                                                       canSendKeys: b.canSendKeys, watchedPane: nil).dialog else {
+                    print("tidak ada popup hook"); return 1
+                }
+                let r = PMSessionStore.resolveLive(c, origin: d.origin, pick: nil, sessions: sessions)
+                print("popup \(d.hookID ?? "-") dari \(d.origin?.label ?? "-") -> \(r.backend.label) (\(r.source.rawValue))\(r.note.map { "  catatan: " + $0 } ?? "")")
+                let text = parts.count > 1 ? parts[1] : "ok"
+                if let e = r.backend.sendLiteral(text, dryRun: false) ?? r.backend.sendKeys([.enter], dryRun: false) { print("GAGAL: \(e)"); return 1 }
+                PMDialogWatcher.removeHookEvent(d.hookID ?? "")
+                print("terkirim: \(text.debugDescription)")
+                return 0
+            }
+            let r = PMSessionStore.resolveLive(c, origin: nil, pick: nil, sessions: sessions)
+            print("prompt -> \(r.backend.label) (\(r.source.rawValue)) \(r.shortLabel)")
+            if parts.first == "send" {
+                let text = parts.count > 1 ? parts[1] : "ok"
+                // Pane uji menjalankan `cat`, bukan agent: kirim teks + Enter lewat pane send-text/send-keys.
+                if let e = r.backend.sendLiteral(text, dryRun: false) ?? r.backend.sendKeys([.enter], dryRun: false) { print("GAGAL: \(e)"); return 1 }
+                print("terkirim: \(text.debugDescription)")
+            }
         case "conflicts":
             for t in PRConflicts.targets() { print("target #\(t.item) \(t.pr) -> \(t.owner)/\(t.repo)#\(t.number)") }
             var fails = 0
@@ -169,6 +202,97 @@ enum SelfTest {
     }
 
     /// `--selftest profiles`: semua aturan profil tanpa UI; file uji ditulis ke folder sementara, bukan folder data.
+    /// `--selftest routing`: aturan rute tanpa memanggil herdr (pane hidup/mati dipalsukan).
+    @MainActor
+    static func routing() -> Int32 {
+        var fails = 0
+        func expect(_ ok: Bool, _ what: String) { print((ok ? "ok   " : "GAGAL ") + what); if !ok { fails += 1 } }
+        var c = AppConfig.shared.value
+        c.backend = .herdr
+        c.target = "w1:p2E"
+        c.follow = .active
+        let widget = PMSession(pane: "w1:p34", backend: .herdr, tab: "widget")
+        let audit = PMSession(pane: "w1:p40", backend: .herdr, tab: "audit")
+        var dead: Set<String> = []
+        let alive: (BackendKind, String) -> Bool? = { _, p in !dead.contains(p) }
+
+        var r = PMRouter.resolve(c, origin: nil, pick: nil, sessions: [], alive: alive)
+        expect(r.source == .config && r.backend.target == "w1:p2E", "belum ada sesi -> terminal.target")
+        r = PMRouter.resolve(c, origin: nil, pick: nil, sessions: [widget, audit], alive: alive)
+        expect(r.source == .active && r.backend.target == "w1:p34" && r.shortLabel == "→ widget", "prompt baru -> sesi aktif (→ widget)")
+        r = PMRouter.resolve(c, origin: nil, pick: "w1:p40", sessions: [widget, audit], alive: alive)
+        expect(r.source == .picked && r.backend.target == "w1:p40", "sesi dipilih di widget -> sesi itu")
+        let o = PaneOrigin(pane: "w1:p40", tab: "audit")
+        r = PMRouter.resolve(c, origin: o, pick: nil, sessions: [widget, audit], alive: alive)
+        expect(r.source == .origin && r.backend.target == "w1:p40", "jawaban popup/kabar -> pane asal, bukan sesi aktif")
+        dead = ["w1:p40"]
+        r = PMRouter.resolve(c, origin: o, pick: nil, sessions: [widget, audit], alive: alive)
+        expect(r.source == .active && r.backend.target == "w1:p34" && r.originGone && (r.note ?? "").contains("audit"),
+               "pane asal ditutup -> teks ke sesi aktif + catatan")
+        r = PMRouter.resolve(c, origin: o, pick: nil, sessions: [widget, audit], keysOnly: true, alive: alive)
+        expect(r.originGone && r.backend.target == "w1:p40", "pane asal ditutup -> tombol TIDAK dialihkan")
+        r = PMRouter.resolve(c, origin: nil, pick: nil, sessions: [audit, widget], alive: alive)
+        expect(r.backend.target == "w1:p34", "sesi aktif ditutup -> sesi berikutnya")
+        dead = []
+        var fixed = c
+        fixed.follow = .fixed
+        r = PMRouter.resolve(fixed, origin: nil, pick: nil, sessions: [widget], alive: alive)
+        expect(r.source == .fixed && r.backend.target == "w1:p2E", "follow fixed -> terminal.target")
+        r = PMRouter.resolve(fixed, origin: o, pick: nil, sessions: [widget], alive: alive)
+        expect(r.source == .origin && r.backend.target == "w1:p40", "follow fixed -> jawaban tetap ke pane asal")
+        fixed.target = ""
+        r = PMRouter.resolve(fixed, origin: nil, pick: nil, sessions: [widget], alive: alive)
+        expect(r.source == .active, "follow fixed tanpa target -> sesi aktif")
+        r = PMRouter.resolve(c, origin: PaneOrigin(pane: "%3", backend: .tmux), pick: nil, sessions: [], alive: alive)
+        expect(r.backend.kind == .tmux && r.backend.target == "%3", "pane asal tmux -> backend tmux")
+
+        // Pane asal dari record JSON
+        expect(PaneOrigin(["pane": "w1:p34", "tab": "widget"]) == PaneOrigin(pane: "w1:p34", backend: .herdr, tab: "widget"), "PaneOrigin dari event")
+        expect(PaneOrigin(["title": "x"]) == nil, "tanpa pane -> nil")
+        let e = PromptHistoryEntry(date: Date(), item: nil, text: "x", status: "terkirim", pane: "w1:p40", paneBackend: "herdr", tab: "audit")
+        expect(e.origin?.pane == "w1:p40", "riwayat prompt menyimpan pane tujuan")
+
+        // Popup hook per pane
+        let now = Date()
+        let at = ISO8601DateFormatter().string(from: now)
+        let evA: [String: Any] = ["id": "a", "at": at, "type": "permission_prompt", "message": "Claude needs your permission", "pane": "w1:p34", "tab": "widget"]
+        let evB: [String: Any] = ["id": "b", "at": at, "type": "idle_prompt", "message": "Claude is waiting for your input", "pane": "w1:p40", "tab": "audit"]
+        var h = PMDialogWatcher.pickHook([evA, evB], mode: "auto", canRead: false, canSendKeys: true, watchedPane: nil, now: now)
+        expect(h.dialog?.hookID == "b" && h.dialog?.origin?.pane == "w1:p40" && h.others == 1, "dua sesi -> popup terbaru + 1 menunggu, tidak dicampur")
+        h = PMDialogWatcher.pickHook([evA, evB], mode: "auto", canRead: true, canSendKeys: true, watchedPane: "w1:p40", now: now)
+        expect(h.dialog?.hookID == "a" && h.others == 0, "layar sesi aktif dibaca -> hook hanya untuk pane lain")
+        h = PMDialogWatcher.pickHook([["id": "c", "at": at, "type": "idle_prompt", "message": "x"]], mode: "auto", canRead: true,
+                                     canSendKeys: true, watchedPane: "w1:p40", now: now)
+        expect(h.dialog == nil, "event lama tanpa pane + layar dibaca -> tidak dobel")
+        h = PMDialogWatcher.pickHook([evA], mode: "off", canRead: false, canSendKeys: true, watchedPane: nil, now: now)
+        expect(h.dialog == nil, "hookPopups off -> tidak ada popup")
+        let dA = PMDialogWatcher.dialog(fromHook: evA, canSendKeys: false, now: now)
+        expect(dA?.answerable == true, "pane asal diketahui -> izin bisa dijawab dari popup walau backend config tidak bisa kirim tombol")
+        expect(dA?.signature != PMDialogWatcher.dialog(fromHook: evB, canSendKeys: true, now: now)?.signature, "signature beda per pane")
+
+        // File: pm-sessions.json & hapus satu event hook
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dw-routing-\(UUID().uuidString)")
+        try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let sf = tmp.appendingPathComponent("pm-sessions.json")
+        try? Data(#"{"sessions":[{"pane":"w1:p34","backend":"herdr","tab":"widget","at":"2026-12-05T16:00:00+07:00"},{"pane":"x","backend":"terminal"}]}"#.utf8).write(to: sf)
+        let ss = PMRouter.readSessions(sf)
+        expect(ss.count == 1 && ss[0].label == "widget", "pm-sessions.json dibaca (backend tak dikenal dibuang)")
+        let hf = tmp.appendingPathComponent("pm-hook-event.json")
+        var top = evB
+        top["events"] = [evA, evB]
+        try? JSONSerialization.data(withJSONObject: top).write(to: hf)
+        expect(PMDialogWatcher.removeHookEvent("b", url: hf), "hapus event b")
+        let left = (try? Data(contentsOf: hf)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        expect(left?["id"] as? String == "a" && PMDialogWatcher.hookEvents(left).count == 1, "event a tetap (level atas = terbaru)")
+        expect(PMDialogWatcher.removeHookEvent("a", url: hf) && !FileManager.default.fileExists(atPath: hf.path), "event terakhir -> file dihapus")
+        try? JSONSerialization.data(withJSONObject: evA).write(to: hf)
+        expect(PMDialogWatcher.hookEvents((try? Data(contentsOf: hf)).flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }).count == 1,
+               "format lama (satu event) tetap dibaca")
+        print(fails == 0 ? "routing: semua lulus" : "routing: \(fails) gagal")
+        return fails == 0 ? 0 : 1
+    }
+
     @MainActor
     static func profiles() -> Int32 {
         var fails = 0

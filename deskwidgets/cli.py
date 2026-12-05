@@ -55,6 +55,8 @@ USAGE = """Pakai:
                                           herdr: pane "w1:p2" / nama agent; tmux: "sesi:window.pane";
                                           terminal: "" (tab depan), "<jendela>:<tab>", atau tty "/dev/ttys003";
                                           clipboard: salin teks ke clipboard (Linux/Windows, UI web)
+                                          target = cadangan: widget Prompt mengirim ke sesi PM aktif (lihat
+                                          deskctl sessions); sematkan target: config set terminal.follow fixed
   deskctl config enable-widget <id>…      aktifkan widget (audit calendar schedule timer notes prompt
   deskctl config disable-widget <id>…     pmDialog herdr emulator); widget mati tidak tampil & tidak polling.
                                           Di profil marketing/design: audit calendar schedule timer notes links
@@ -85,13 +87,19 @@ USAGE = """Pakai:
                                           ditambahkan kalau judul belum diawali "[")
   deskctl notify "<judul>" "<isi>" [--item <id>] [--url <link>]
                                           kabar PM ke widget Prompt Audit + notifikasi macOS
-                                          (pm-messages.json, 50 terakhir)
+                                          (pm-messages.json, 50 terakhir); pane pengirim dicatat, balasan
+                                          kabar kembali ke pane itu
   deskctl reply "<teks>" [--item <id>]    balasan PM untuk prompt dari widget (wajib di backend terminal yang
                                           layarnya tidak dibaca; di herdr/tmux juga diterima)
   deskctl hook [--clear]                  untuk hook Claude Code (JSON di stdin): Notification -> popup izin/
                                           pertanyaan PM; --clear (Stop/UserPromptSubmit/PostToolUse) -> tutup popup.
                                           Hanya sesi PM: env DESKWIDGETS_ROLE=pm, atau cwd di config pm.cwd
+                                          Pane asal (HERDR_PANE_ID / TMUX_PANE) dicatat: jawaban popup kembali
+                                          ke pane itu; UserPromptSubmit/Notification menjadikannya sesi PM aktif
   deskctl ask --from-hook                 sama dengan `deskctl hook`
+  deskctl sessions [--json]               sesi PM yang tercatat (pm-sessions.json, terbaru = aktif) + ke mana
+                                          widget Prompt mengirim sekarang (terminal.follow active|fixed)
+  deskctl sessions prune                  buang sesi yang pane-nya sudah tidak ada
   deskctl links [list]                    widget Tautan Cepat (links.json)
   deskctl links add "<judul>" <url|path>  tambah tautan: alamat web, mailto:, atau path file/app
   deskctl links remove <id|judul>
@@ -209,6 +217,9 @@ def _config(o, sub, args):
         o.print("config  : %s%s" % (CONFIG, "  (format lama; jalankan: deskctl config migrate)" if e["legacy"] else ""))
         o.print("backend : %s  target %s%s" % (e["backend"], e["target"] or "(belum diatur)",
                                                ("  app " + e["app"]) if e["backend"] in ("terminal", "tmux") else ""))
+        ss = core.sessions_read()
+        o.print("ikuti   : %s%s" % (e["follow"], ("  (sesi aktif: %s %s)" % (core.session_label(ss[0]), ss[0]["pane"]))
+                                    if ss and e["follow"] == "active" else ""))
         prof = core.profile_name(c)
         o.print("profil  : %s" % prof)
         o.print("widgets : %s" % " ".join(w for w in core.profile_widgets(c) if not (w == "herdr" and e["backend"] != "herdr")))
@@ -645,7 +656,8 @@ def _hook(o, cmd, args):
     if cmd == "ask" and "--from-hook" not in args:
         o.eprint("pakai: deskctl ask --from-hook")
         raise Exit(0)
-    if clear and not os.path.exists(core.hook_event_path()):
+    # Fast path for PostToolUse & co.: nothing to close and no pane to record as the active PM session.
+    if clear and not os.path.exists(core.hook_event_path()) and not core.origin_from_env():
         try:
             sys.stdin.read()
         except Exception:
@@ -661,6 +673,29 @@ def _hook(o, cmd, args):
     except Exception:
         pass
     raise Exit(0)
+
+
+def _sessions(o, args):
+    c = core.load_config()
+    if args == ["prune"]:
+        before = len(core.sessions_read())
+        left = core.sessions_prune(c)
+        o.print("%d sesi dibuang, %d tersisa" % (before - len(left), len(left)))
+        return
+    if args not in ([], ["--json"]):
+        usage_exit(o, "pakai: deskctl sessions [--json] | prune")
+    ss = core.sessions_read()
+    r = core.route(c, alive=lambda b, p: None)          # no herdr calls: what the widget would pick
+    if args == ["--json"]:
+        o.print(json.dumps({"follow": core.eff(c)["follow"], "sessions": ss, "route": r}, ensure_ascii=False, indent=2))
+        return
+    if not ss:
+        o.print("belum ada sesi PM tercatat (hook UserPromptSubmit/Notification atau deskctl notify dari pane herdr/tmux)")
+    for i, s in enumerate(ss):
+        o.print("%s %-10s %-8s %-18s %s %s" % ("*" if i == 0 else " ", s["pane"], s["backend"], core.session_label(s)[:18],
+                                             s.get("at") or "-", s.get("event") or ""))
+    o.print("kirim ke: %s %s (%s)" % (r["backend"], r["target"] or "(kosong)", {
+        "active": "sesi aktif", "fixed": "terminal.follow fixed", "config": "terminal.target"}.get(r["source"], r["source"])))
 
 
 def _agents(o, args):
@@ -776,6 +811,8 @@ def run(argv, o):
         o.result(core.reply("\n".join(pos), opts.get("--item", "")))
     elif cmd in ("hook", "ask"):
         _hook(o, cmd, args)
+    elif cmd == "sessions":
+        _sessions(o, args)
     elif cmd == "note":
         if not args:
             usage_exit(o, "pakai: deskctl note \"<teks>\"")
