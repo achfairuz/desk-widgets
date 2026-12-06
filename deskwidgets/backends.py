@@ -461,6 +461,39 @@ def routed(c=None, origin=None, pick=None):
     return for_route(r, c), r
 
 
+def send_prompt(c, text, item=None, images=(), parent=None, pick=None):
+    """Send a prompt to a PM session the way the Prompt widget does (routing, prefix, prompt-history.json).
+    Returns (error or None, history entry, backend, route). Used by the web UI and the mobile API."""
+    # A reply in a conversation goes back to the pane of its first prompt; otherwise the active PM session.
+    origin = None
+    if parent:
+        root = next((e for e in core.history_read() if e.get("id") == parent), None)
+        origin = core.hook_origin(root)
+    be, r = routed(c, origin=origin, pick=pick)
+    msg = core.prompt_message(item, text, images, core.eff(c)["prefix"])
+    err = be.send(msg)
+    status = "gagal" if err else ("dry-run" if dry_run() else "terkirim")
+    entry = core.history_add(item, text.strip(), status, err, images, parent,
+                             pane=r["target"] if r["source"] not in ("fixed", "config") else None,
+                             pane_backend=r["backend"], tab=r.get("tab"))
+    return err, entry, be, r
+
+
+def answer_dialog(d, action, text=""):
+    """Answer a PM popup in the session that asked (its pane, not terminal.target): "allow" = Enter, "cancel" =
+    Esc, "reply" = text + Enter. Closes the popup when sent. Returns (error or None, route)."""
+    be, r = routed(origin=core.hook_origin(d))
+    if action == "allow":
+        err = be.send_keys(["enter"])
+    elif action == "cancel":
+        err = be.send_keys(["esc"])
+    else:
+        err = be.send(text)
+    if not err:
+        core.hook_clear(d["id"])
+    return err, r
+
+
 # ---------------------------------------------------------------------------------------------------------
 # OS notifications
 

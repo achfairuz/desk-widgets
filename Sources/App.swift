@@ -530,6 +530,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         themeItem.submenu = sub
         m.addItem(themeItem)
+        m.addItem(item("Sambungkan HP…", #selector(showMobilePair)))
         let login = item("Buka saat login", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         m.addItem(login)
@@ -543,6 +544,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         i.target = self
         return i
     }
+
+    /// QR + kode 6 digit untuk app DeskWidgets Mobile (MobilePair.swift).
+    @objc private func showMobilePair() { MobilePairWindow.show() }
 
     @objc private func quit() { NSApp.terminate(nil) }   // notes.flush() + emulator?.shutdown() di applicationWillTerminate
 

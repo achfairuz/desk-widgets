@@ -28,6 +28,7 @@ import Foundation
 //              pane asalnya. Untuk uji dengan DESKWIDGETS_HOME sementara + pane uji
 // - island   : aturan Dynamic Island (kejadian yang melebarkan, kembali kompak, isi per profil, posisi/lebar
 //              dengan dan tanpa notch, config default nyala); lihat IslandSelfTest.swift
+// - mobilepair : "Sambungkan HP" (kode 6 digit, file 600, isi QR sesuai docs/mobile-api.md); pakai DESKWIDGETS_HOME sementara
 enum SelfTest {
     static func runIfRequested() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -199,6 +200,8 @@ enum SelfTest {
             return ProfileToolsSelfTest.tools()
         case "resize":
             return ProfileToolsSelfTest.resize()
+        case "mobilepair":
+            return MobilePair.selfTest()
         case "island-live":
             return IslandSelfTest.live(arg)
         default:

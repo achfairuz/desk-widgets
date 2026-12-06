@@ -1307,6 +1307,41 @@ def audit_set(iid, field, value):
     return res
 
 
+MANUAL_STATUSES = ("belum", "berjalan", "selesai")
+
+
+def audit_manual_status(iid, status):
+    """Manual task mode (Marketing / Design profiles; port of ManualTasks.setStatus in Sources/TaskManual.swift):
+    belum | berjalan | selesai with the same time fields and history as deskctl, but no timer and no calendar."""
+    res = Result()
+    if status not in MANUAL_STATUSES:
+        raise DeskError("status harus salah satu dari: %s" % ", ".join(MANUAL_STATUSES))
+    with locked():
+        d = _audit_load()
+        it = _find(d, iid)
+        if str(it.get("status") or "belum").lower() != status:
+            for k in HOLD_FIELDS + ("calKey",):
+                it.pop(k, None)
+            it["status"] = status
+            now = now_iso()
+            if status == "berjalan":
+                it["startedAt"] = now
+                it.pop("finishedAt", None)
+                it.setdefault("createdAt", now)
+                add_history(it, "mulai")
+            elif status == "selesai":
+                it["finishedAt"] = now
+                add_history(it, "selesai")
+            else:
+                it.pop("startedAt", None)
+                it.pop("finishedAt", None)
+                add_history(it, "belum")
+            _save_audit(d)
+    res.say("audit #%s: %s" % (iid, status))
+    res.data["item"] = it
+    return res
+
+
 # ---------------------------------------------------------------------------------------------------------
 # Widgets of the Marketing / Design profiles: links.json, kpi.json, palette.json (same files as the macOS app)
 
@@ -2368,13 +2403,24 @@ def hook_dialog(can_send_keys, can_read=False):
     if mode == "off":
         return None
     # The web UI does not parse the terminal screen, so hook events are shown on every backend unless "off".
-    evs = hook_events()
-    live = [d for d in (_hook_dialog_from(e, can_send_keys) for e in evs) if d]
+    live = hook_dialogs(can_send_keys, c)
     if not live:
         return None
     d = live[-1]
     d["pending"] = len(live) - 1
     return d
+
+
+def hook_dialogs(can_send_keys, c=None):
+    """Every open PM popup (one per session/pane), oldest first; [] when pm.hookPopups is "off"."""
+    if c is None:
+        try:
+            c = load_config()
+        except DeskError:
+            c = {}
+    if isinstance(c.get("pm"), dict) and c["pm"].get("hookPopups", "auto") == "off":
+        return []
+    return [d for d in (_hook_dialog_from(e, can_send_keys) for e in hook_events()) if d]
 
 
 def hook_clear(event_id):

@@ -145,8 +145,14 @@ USAGE = """Pakai:
   deskctl watch-agents [--interval N] [--no-notify]
                                           pindai terus tiap N dtk (default agents.interval, 5) + notifikasi
                                           sistem untuk tiap dialog baru; Ctrl+C untuk berhenti
-  deskctl serve [--host 127.0.0.1] [--port 47823] [--open] [--token-file PATH]
+  deskctl serve [--host 127.0.0.1] [--port 47823] [--open] [--token-file PATH] [--mobile]
                                           UI web (dashboard semua widget) di browser / app desktop
+  deskctl serve --mobile [--host <ip>]    juga melayani app HP "DeskWidgets Mobile" (/api/mobile) di IP Tailscale
+                                          Mac ini (dideteksi dengan `tailscale ip -4`, atau --host) + 127.0.0.1
+  deskctl mobile pair [--json]            QR + kode 6 digit untuk menyambungkan HP (5 menit, sekali pakai)
+  deskctl mobile devices [--json]         HP yang tersambung
+  deskctl mobile revoke <id|nama>         cabut akses satu HP
+  deskctl mobile voice [--json]           mode suara sekarang (agora/device) + pemakaian menit bulan ini
   deskctl version                         versi deskctl
 """
 
@@ -903,6 +909,54 @@ def _watch_agents(o, args):
         raise Exit(0)
 
 
+def _mobile(o, args):
+    from . import mobile, qr, voice_agora
+    args, as_json = _json_flag(args)
+    sub = args[0] if args else ""
+    if sub == "pair" and len(args) == 1:
+        r = mobile.pair_start()
+        if as_json:
+            o.print(json.dumps(r, ensure_ascii=False, indent=2))
+            return
+        if not r["serverRunning"]:
+            o.eprint("deskctl: server mobile belum jalan; nyalakan dulu: deskctl serve --mobile")
+        if not r["host"]:
+            o.eprint("deskctl: IP Tailscale Mac ini tidak ditemukan (Tailscale menyala?); QR tidak dibuat. "
+                     "Di app HP isi alamat Mac + kode di bawah secara manual.")
+        else:
+            for line in qr.terminal(r["url"]):
+                o.print(line)
+            o.print(r["url"])
+        o.print("Kode   : %s %s" % (r["code"][:3], r["code"][3:]))
+        o.print("Mac    : %s  (%s:%d)" % (r["name"], r["host"] or "?", r["port"]))
+        o.print("Berlaku: 5 menit, sekali pakai (sampai %s)" % r["expiresAt"][11:16])
+    elif sub == "devices" and len(args) == 1:
+        devs = [{k: v for k, v in d.items() if k != "tokenHash"} for d in mobile.devices()]
+        if as_json:
+            o.print(json.dumps(devs, ensure_ascii=False, indent=2))
+            return
+        if not devs:
+            o.print("belum ada HP yang tersambung (pakai: deskctl mobile pair)")
+        for d in devs:
+            o.print("%-13s %-24s %-8s tersambung %s, terakhir aktif %s" % (
+                d["id"], d.get("name") or "", d.get("platform") or "-", str(d.get("createdAt") or "")[:16],
+                str(d.get("lastSeenAt") or "-")[:16]))
+    elif sub == "revoke" and len(args) == 2:
+        for d in mobile.revoke(args[1]):
+            o.print("akses dicabut: %s (%s)" % (d.get("name") or "", d["id"]))
+    elif sub == "voice" and len(args) == 1:
+        d = voice_agora.decide()
+        if as_json:
+            o.print(json.dumps(d, ensure_ascii=False, indent=2))
+            return
+        u = d["usage"]
+        o.print("mode suara : %s%s" % (d["mode"], (" (%s: %s)" % (d.get("reason"), d.get("detail"))) if d.get("reason") else ""))
+        o.print("pemakaian  : %s dari %s menit bulan ini (pindah ke device saat sisa < %s; reset %s)" % (
+            u["usedMinutes"], u["freeMinutes"], u["switchAtRemaining"], u["resetAt"][:10]))
+    else:
+        usage_exit(o, "pakai: deskctl mobile pair [--json] | devices [--json] | revoke <id|nama> | voice [--json]")
+
+
 def run(argv, o):
     cmd = argv[0] if argv else ""
     args = argv[1:]
@@ -958,6 +1012,8 @@ def run(argv, o):
         _agents(o, args)
     elif cmd == "watch-agents":
         _watch_agents(o, args)
+    elif cmd == "mobile":
+        _mobile(o, args)
     elif cmd == "serve":
         o.flush()
         o.out, o.err = io.StringIO(), io.StringIO()
