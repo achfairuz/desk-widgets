@@ -179,6 +179,26 @@ class NetworkTest(ServerTest):
             net.stop()
             os.environ.pop("DESKWIDGETS_NO_BONJOUR", None)
 
+    @unittest.skipUnless(os.name == "posix" and lan.lan_ips(), "no LAN address")
+    def test_opens_and_closes_a_listener_as_the_address_comes_and_goes(self):
+        os.environ["DESKWIDGETS_NO_BONJOUR"] = "1"
+        ip = lan.lan_ips()[0]
+        found = {"lan": [ip], "tailscale": ""}
+        ctx, fp = lan.ensure_cert()
+        net = server.Network(self.srv, ctx, fp, lambda: found)
+        try:
+            net.sync()
+            self.assertEqual(get(ip, self.port, "/api/health")[0], 200)
+            self.assertEqual(mobile.server_info()["lan"], [ip])
+            found = {"lan": [], "tailscale": ""}                    # left the Wi-Fi
+            net.sync()
+            self.assertEqual((net.listeners, self.srv.extra, mobile.server_info()["lan"]), ({}, [], []))
+            with self.assertRaises(OSError):
+                get(ip, self.port, "/api/health")
+        finally:
+            net.stop()
+            os.environ.pop("DESKWIDGETS_NO_BONJOUR", None)
+
     def test_bonjour_announcement(self):
         argv = lan.bonjour_argv(47823, "MacBook Fairuz", "ab" * 32)
         self.assertEqual(argv[1:6], ["-R", "MacBook Fairuz", "_deskwidgets._tcp", "local", "47823"])
