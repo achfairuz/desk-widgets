@@ -1,5 +1,7 @@
 # Build output
 build/
+# Agora SDK downloaded by fetch-agora-sdk.sh (proprietary, not redistributed here)
+vendor/
 *.app
 *.o
 *.dSYM/

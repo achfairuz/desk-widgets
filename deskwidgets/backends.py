@@ -454,12 +454,48 @@ def for_route(r, c=None):
     return HerdrBackend(r.get("target") or "", t)
 
 
-def routed(c=None, origin=None, pick=None, item=None):
+def routed(c=None, origin=None, pick=None, item=None, profile=None):
     """(backend, route) for text going to a PM session; see core.route(). `item`: the task the text is about
-    (it goes to the pane that owns the task)."""
+    (it goes to the pane that owns the task); `profile`: whose task list that id belongs to."""
     c = c if c is not None else core.load_config()
-    r = core.route(c, origin=origin, pick=pick, owner=core.item_owner(item))
+    r = core.route(c, origin=origin, pick=pick, owner=core.item_owner(item, profile))
     return for_route(r, c), r
+
+
+def send_prompt(c, text, item=None, images=(), parent=None, pick=None, profile=None):
+    """Send a prompt to a PM session the way the Prompt widget does (routing, prefix, prompt-history.json).
+    Returns (error or None, history entry, backend, route). Used by the web UI and the mobile API."""
+    # A prompt about a task goes to the pane that owns it; else a reply in a conversation goes back to the pane of
+    # its first prompt; else the active PM session.
+    origin = None
+    if parent:
+        root = next((e for e in core.history_read() if e.get("id") == parent), None)
+        origin = core.hook_origin(root)
+    be, r = routed(c, origin=origin, pick=pick, item=item, profile=profile)
+    msg = core.prompt_message(item, text, images, core.eff(c)["prefix"])
+    err = be.send(msg)
+    status = "gagal" if err else ("dry-run" if dry_run() else "terkirim")
+    entry = core.history_add(item, text.strip(), status, err, images, parent,
+                             pane=r["target"] if r["source"] not in ("fixed", "config") else None,
+                             pane_backend=r["backend"], tab=r.get("tab"))
+    return err, entry, be, r
+
+
+def answer_dialog(d, action, text="", item=None, profile=None):
+    """Answer a PM popup in the session that asked (its pane, not terminal.target): "allow" = Enter, "cancel" =
+    Esc, "reply" = text + Enter. Closes the popup when sent. Returns (error or None, route).
+    Only reply text about a task (`item`) may go to the task's owner; keys always go to the pane showing the
+    prompt."""
+    be, r = routed(origin=core.hook_origin(d), item=item if action == "reply" else None, profile=profile)
+    if action == "allow":
+        err = be.send_keys(["enter"])
+    elif action == "cancel":
+        err = be.send_keys(["esc"])
+    else:
+        err = be.send(text)
+    if not err:
+        core.hook_clear(d["id"])
+    return err, r
 
 
 # ---------------------------------------------------------------------------------------------------------

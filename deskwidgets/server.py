@@ -1,6 +1,6 @@
 """`deskctl serve`: local HTTP server for the cross-platform web UI (stdlib only, Python 3.9+).
 
-    deskctl serve [--host 127.0.0.1] [--port 47823] [--open] [--token-file PATH]
+    deskctl serve [--host 127.0.0.1] [--port 47823] [--open] [--token-file PATH] [--mobile]
 
 - Binds to localhost by default and prints one line `DESKWIDGETS_READY http://127.0.0.1:<port>` when ready.
 - A random token per session is written to <data>/serve-token (or --token-file). Every /api endpoint except
@@ -19,6 +19,14 @@
   `gh api`, read-only) every `conflicts.interval` seconds (default 300) unless `conflicts.enabled` is false, and
   right away when the set of watched PRs changes. Results land in pr-conflicts.json; audit items get
   `conflict` / `conflictPrs`.
+- `--mobile` also serves /api/mobile/* to the DeskWidgets Mobile app (docs/mobile-api.md) on this computer's LAN
+  address(es) and, when there is one, its Tailscale address: always HTTPS with the self-signed certificate of
+  deskwidgets/lan.py (the phone pins its SHA-256), announced as `_deskwidgets._tcp`. Pairing by QR / 6-digit code,
+  then `Authorization: Bearer <device token>` (deskwidgets/mobile.py, deskwidgets/voice_agora.py). `--no-lan`
+  leaves the LAN out; `--host <ip>` listens on that address only. Public addresses are never listened on, and
+  clients with one are dropped. Those network listeners only get /api/mobile/* and /api/health, never the web UI or
+  its API. GET /api/mobile/events is the same hub translated to `home` / `pm` / `action` / `ping`. Prints
+  `DESKWIDGETS_MOBILE https://<ip>:<port>` per address and writes mobile-server.json while it runs.
 """
 
 import argparse
@@ -38,11 +46,15 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, unquote
 
-from . import VERSION, agents, backends, conflicts, core
+from . import VERSION, agents, backends, conflicts, core, lan, mobile, voice_agora
 
 DEFAULT_PORT = 47823
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "web")
 MAX_BODY = 16 * 1024 * 1024
+MAX_REMOTE_BODY = 1024 * 1024         # the phone only sends small JSON
+REMOTE_TIMEOUT = 60                   # idle network connections are dropped (SSE pings every 15 s)
+HANDSHAKE_TIMEOUT = 10
+SYNC_SECONDS = 20                     # how often --mobile looks for a new LAN / Tailscale address
 TAURI_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost")
 
 # Widgets of the web UI → config.json widgets.enabled ids.
@@ -195,10 +207,13 @@ def history_view():
 
 class Hub(object):
     TOPICS = {
-        "audit": ("audit.json", "pr-conflicts.json"), "config": ("config.json",), "messages": ("pm-messages.json",),
+        "audit": ("audit.json", "tasks-marketing.json", "tasks-design.json", "pr-conflicts.json"), "config": ("config.json",), "messages": ("pm-messages.json",),
         "history": ("prompt-history.json",), "dialog": ("pm-hook-event.json",), "timer": ("timer-state.json",),
         "sessions": ("pm-sessions.json",),
         "schedule": ("schedule.json",), "agents": ("agent-attention.json",),
+        # DeskWidgets Mobile: messages sent from the phone, and the data of the profile widgets shown on its home.
+        "mobilepm": ("mobile-pm.json",),
+        "tools": ("links.json", "kpi.json", "palette.json", "design-tools.json", "content-plan.json"),
     }
 
     def __init__(self, interval=0.5, agent_runner=None, conflict_runner=None):
@@ -210,6 +225,9 @@ class Hub(object):
         self.agents_next = 0.0
         self.agents_open = None
         self.clients = []
+        self.mobile_clients = []
+        self.known_perms = set()
+        mobile.new_permission_actions(self.known_perms)     # prompts already open are not news
         self.lock = threading.Lock()
         self.stopped = threading.Event()
         self.sigs = {}
@@ -249,28 +267,39 @@ class Hub(object):
         self.stopped.set()
         backends.remove_notify_listener(self._on_notify)
         with self.lock:
-            for q in self.clients:
+            for q in self.clients + self.mobile_clients:
                 q.put(None)
 
-    def subscribe(self):
+    def subscribe(self, mobile_client=False):
         q = queue.Queue(maxsize=200)
         with self.lock:
-            self.clients.append(q)
+            (self.mobile_clients if mobile_client else self.clients).append(q)
         return q
 
     def unsubscribe(self, q):
         with self.lock:
-            if q in self.clients:
-                self.clients.remove(q)
+            for clients in (self.clients, self.mobile_clients):
+                if q in clients:
+                    clients.remove(q)
+
+    @staticmethod
+    def _put(clients, event, data):
+        msg = "event: %s\ndata: %s\n\n" % (event, json.dumps(data, ensure_ascii=False))
+        for q in list(clients):
+            try:
+                q.put_nowait(msg)
+            except queue.Full:
+                pass
 
     def broadcast(self, event, data):
-        msg = "event: %s\ndata: %s\n\n" % (event, json.dumps(data, ensure_ascii=False))
         with self.lock:
-            for q in list(self.clients):
-                try:
-                    q.put_nowait(msg)
-                except queue.Full:
-                    pass
+            self._put(self.clients, event, data)
+            for ev, d in mobile.translate(event, data):
+                self._put(self.mobile_clients, ev, d)
+
+    def broadcast_mobile(self, event, data):
+        with self.lock:
+            self._put(self.mobile_clients, event, data)
 
     def _on_notify(self, title, body):
         self.broadcast("notify", {"title": title, "body": body})
@@ -307,6 +336,8 @@ class Hub(object):
             self._new_dialog()
         if "agents" in changed:
             self._agents_changed()
+            for ev, d in mobile.new_permission_actions(self.known_perms):
+                self.broadcast_mobile(ev, d)
         self._timer_check()
 
     def _os_level(self):
@@ -417,29 +448,68 @@ class HTTPError(Exception):
 
 
 class Server(ThreadingHTTPServer):
+    """One listener. With `tls` it is a network listener for the phone (HTTPS, mobile API only); without, the
+    local one for the web UI."""
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, token, hub):
+    def __init__(self, addr, token, hub, mobile_api=False, tls=None, names=()):
         self.token = token
         self.hub = hub
+        self.mobile_api = mobile_api      # serve /api/mobile/* (deskctl serve --mobile)
+        self.tls = tls
+        self.extra = []                   # the network listeners that go with this local one
         self.shutting_down = threading.Event()
         if ":" in addr[0]:
             self.address_family = socket.AF_INET6
         ThreadingHTTPServer.__init__(self, addr, Handler)
         port = self.server_address[1]
         host = addr[0]
-        hosts = {"127.0.0.1", "localhost", "[::1]"}
-        if host not in ("0.0.0.0", "::", "", "127.0.0.1", "localhost", "::1"):
-            hosts.add("[%s]" % host if ":" in host else host)
+        if tls is None:
+            hosts = {"127.0.0.1", "localhost", "[::1]"}
+            if host not in ("0.0.0.0", "::", "", "127.0.0.1", "localhost", "::1"):
+                hosts.add("[%s]" % host if ":" in host else host)
+        else:                             # only the names the phone can have used for this listener
+            hosts = {"[%s]" % host if ":" in host else host}
+            hosts.update(n.lower() for n in names if n)
         for h in (os.environ.get("DESKWIDGETS_ALLOWED_HOSTS") or "").split(","):
             if h.strip():
                 hosts.add(h.strip())
         self.allowed_hosts = set("%s:%d" % (h, port) for h in hosts)
-        self.allowed_origins = set("http://" + h for h in self.allowed_hosts) | set(TAURI_ORIGINS)
+        scheme = "http://" if tls is None else "https://"
+        self.allowed_origins = set(scheme + h for h in self.allowed_hosts)
+        if tls is None:
+            self.allowed_origins |= set(TAURI_ORIGINS)
         for o in (os.environ.get("DESKWIDGETS_ALLOWED_ORIGINS") or "").split(","):
             if o.strip():
                 self.allowed_origins.add(o.strip().rstrip("/"))
+
+    def verify_request(self, request, client_address):
+        return self.tls is None or lan.client_allowed(client_address[0])
+
+    def finish_request(self, request, client_address):
+        # Runs in the request's own thread, so a slow TLS handshake never holds up the accept loop.
+        if self.tls is None:
+            return ThreadingHTTPServer.finish_request(self, request, client_address)
+        try:
+            request.settimeout(HANDSHAKE_TIMEOUT)
+            conn = self.tls.wrap_socket(request, server_side=True)
+        except OSError:                   # plain HTTP, a scanner, a phone that refused the certificate
+            return
+        try:
+            conn.settimeout(REMOTE_TIMEOUT)
+            ThreadingHTTPServer.finish_request(self, conn, client_address)
+        finally:
+            self.shutdown_request(conn)
+
+    def start(self):
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.25}, name="deskwidgets-http",
+                         daemon=True).start()
+
+    def stop(self):
+        self.shutting_down.set()
+        self.shutdown()
+        self.server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -476,8 +546,27 @@ class Handler(BaseHTTPRequestHandler):
     def _json(self, obj, status=200):
         self._send(status, json.dumps(obj, ensure_ascii=False))
 
-    def _error(self, status, message):
+    MOBILE_CODES = {400: "bad_request", 401: "unauthorized", 403: "forbidden", 404: "not_found",
+                    405: "method_not_allowed", 409: "conflict", 413: "too_large", 415: "bad_content_type",
+                    500: "internal"}
+
+    def _is_mobile(self):
+        return urlsplit(self.path).path.startswith("/api/mobile/")
+
+    MOBILE_MESSAGES = {"host not allowed": "Alamat (Host) ini tidak diizinkan.", "origin not allowed": "Origin tidak diizinkan.",
+                       "cross-site request refused": "Permintaan lintas situs ditolak.",
+                       "Content-Type must be application/json": "Content-Type harus application/json.",
+                       "invalid JSON": "JSON tidak valid.", "JSON object expected": "Isi harus objek JSON.",
+                       "body too large": "Isi terlalu besar.", "internal error": "Kesalahan di server Mac."}
+
+    def _error(self, status, message, code=None):
+        if self._is_mobile():      # contract of docs/mobile-api.md: {"error": <code>, "message": <Indonesian text>}
+            return self._json({"error": code or self.MOBILE_CODES.get(status, "error"),
+                               "message": self.MOBILE_MESSAGES.get(message, message)}, status)
         self._json({"ok": False, "error": message}, status)
+
+    def _is_local(self):
+        return self.server.tls is None and self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
     def _check_host(self):
         host = (self.headers.get("Host") or "").strip().lower()
@@ -489,6 +578,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Sec-Fetch-Site") == "cross-site" and not origin:
             raise HTTPError(403, "cross-site request refused")
 
+    def _check_relayed(self, p):
+        """A request the macOS app took from the Agora relay (it comes from 127.0.0.1): only the mobile API, and
+        nothing that has to happen on a direct connection (pairing, the relay key, the event stream)."""
+        if not self._is_local() or not p.startswith("/api/mobile/") or \
+                p[len("/api/mobile/"):].split("/")[0] in ("pair", "events", "relay"):
+            raise HTTPError(403, "not available through the relay")
+
     def _check_token(self, allow_query=False, query=None):
         tok = self.headers.get("X-DeskWidgets-Token") or ""
         if not tok and allow_query and query is not None:
@@ -498,7 +594,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_BODY:
+        if n > (MAX_BODY if self.server.tls is None else MAX_REMOTE_BODY):
             raise HTTPError(413, "body too large")
         return self.rfile.read(n) if n > 0 else b""
 
@@ -531,7 +627,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
-            if p.startswith("/api/") or p == "/api":
+            if self.headers.get("X-DeskWidgets-Relay-Device") is not None:
+                self._check_relayed(p)
+            if p.startswith("/api/mobile/"):
+                self._mobile(method, p[len("/api/mobile"):], q)
+            elif not self._is_local() and p != "/api/health":
+                # Other computers (LAN, Tailscale) only get the mobile API, never the web UI or its API.
+                raise HTTPError(403, "only /api/mobile is served on this address")
+            elif p.startswith("/api/") or p == "/api":
                 self._api(method, p[len("/api"):], q)
             elif method in ("GET", "HEAD"):
                 self._static(p)
@@ -539,6 +642,8 @@ class Handler(BaseHTTPRequestHandler):
                 raise HTTPError(405, "method not allowed")
         except HTTPError as e:
             self._error(e.status, e.message)
+        except mobile.ApiError as e:
+            self._error(e.status, e.message, e.code)
         except core.DeskError as e:
             self._error(400, e.message)
         except (BrokenPipeError, ConnectionResetError):
@@ -605,6 +710,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Sec-Fetch-Site") == "cross-site":
             raise HTTPError(403, "cross-site request refused")
         route = (method, p)
+        if route == ("GET", "/relay/actions"):      # the macOS app's relay: short notices for new actions
+            return self._json({"items": [{"id": a["id"], "kind": a["kind"], "title": str(a["title"])[:200]}
+                                         for a in mobile.actions()]})
         if route == ("GET", "/state"):
             return self._json(self._state())
         if route == ("GET", "/config"):
@@ -783,20 +891,7 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(400, "prompt too long")
         parent = b.get("parent") if isinstance(b.get("parent"), str) and re.fullmatch(r"[0-9A-Fa-f-]{36}", b.get("parent")) else None
         pick = b.get("pane") if isinstance(b.get("pane"), str) and PANE_RE.match(b.get("pane")) else None
-        c = core.load_config()
-        # A prompt about a task goes to the pane that owns it; else a reply in a conversation goes back to the pane
-        # of its first prompt; else the active PM session.
-        origin = None
-        if parent:
-            root = next((e for e in core.history_read() if e.get("id") == parent), None)
-            origin = core.hook_origin(root)
-        be, r = backends.routed(c, origin=origin, pick=pick, item=item)
-        msg = core.prompt_message(item, text, paths, core.eff(c)["prefix"])
-        err = be.send(msg)
-        status = "gagal" if err else ("dry-run" if backends.dry_run() else "terkirim")
-        entry = core.history_add(item, text.strip(), status, err, paths, parent,
-                                 pane=r["target"] if r["source"] not in ("fixed", "config") else None,
-                                 pane_backend=r["backend"], tab=r.get("tab"))
+        err, entry, be, r = backends.send_prompt(core.load_config(), text, item, paths, parent, pick)
         return self._json({"ok": err is None, "error": err, "entry": entry, "backend": be.info(), "route": r,
                            "clipboard": be.kind == "clipboard"}, 200 if err is None else 502)
 
@@ -805,25 +900,20 @@ class Handler(BaseHTTPRequestHandler):
         d = core.hook_dialog(be0.can_send_keys, be0.can_read)
         if not d or d["id"] != b.get("id"):
             raise HTTPError(409, "this dialog is no longer open")
-        # Answer the session that asked (its pane), not terminal.target.
-        be, r = backends.routed(origin=core.hook_origin(d))
         action = b.get("action")
+        text = str(b.get("text") or "").strip()
         if action == "allow":
             if d["kind"] != "permission" or not d["options"]:
                 raise HTTPError(400, "cannot allow from here; answer in the terminal")
-            err = be.send_keys(["enter"])
-        elif action == "cancel":
-            err = be.send_keys(["esc"])
         elif action == "reply":
-            text = str(b.get("text") or "").strip()
             if not d["canReply"] or not text:
                 raise HTTPError(400, "reply text required")
-            err = be.send(text)
-        else:
+        elif action != "cancel":
             raise HTTPError(400, "action must be allow, cancel or reply")
+        # Answer the session that asked (its pane), not terminal.target.
+        err, r = backends.answer_dialog(d, action, text)
         if err:
             return self._json({"ok": False, "error": err, "route": r}, 502)
-        core.hook_clear(d["id"])
         return self._json({"ok": True, "route": r})
 
     def _image(self, name):
@@ -839,9 +929,82 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(404, "not found")
         self._send(200, data, ctype)
 
-    def _events(self):
+    # -- mobile api (docs/mobile-api.md) ---------------------------------------------------------------------
+
+    def _mobile_device(self, q=None):
+        auth = (self.headers.get("Authorization") or "").strip()
+        tok = auth[7:].strip() if auth[:7].lower() == "bearer " else ""
+        if not tok and q is not None:
+            tok = (q.get("token") or [""])[0]
+        dev = mobile.authenticate(tok)
+        relayed = self.headers.get("X-DeskWidgets-Relay-Device")
+        if not dev or (relayed is not None and relayed != dev["id"]):
+            raise mobile.ApiError(401, "unauthorized", "Token perangkat tidak dikenal. Sambungkan ulang HP ini.")
+        return dev
+
+    def _mobile(self, method, p, q):
+        if not self.server.mobile_api:
+            raise mobile.ApiError(404, "mobile_disabled", "API mobile tidak aktif (jalankan: deskctl serve --mobile).")
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            raise HTTPError(403, "cross-site request refused")
+        route = (method, p)
+        if route == ("POST", "/pair"):
+            b = self._json_body()
+            return self._json(mobile.pair(b.get("code"), b.get("deviceName"), b.get("platform")))
+        if route == ("GET", "/events"):
+            self._mobile_device(q)
+            return self._events(mobile_client=True)
+        dev = self._mobile_device()
+        if route == ("GET", "/relay"):
+            return self._json(mobile.relay_info(dev["id"]))
+        if route == ("GET", "/home"):
+            return self._json(mobile.home())
+        if route == ("GET", "/tasks"):
+            return self._json(mobile.tasks((q.get("status") or [""])[0], (q.get("q") or [""])[0]))
+        m = re.fullmatch(r"/tasks/([A-Za-z0-9_.-]{1,20})/status", p)
+        if m and method == "POST":
+            return self._json(mobile.task_status(m.group(1), self._json_body().get("status")))
+        if route == ("GET", "/pm/messages"):
+            return self._json(mobile.pm_messages((q.get("after") or [""])[0]))
+        if route == ("POST", "/pm/send"):
+            b = self._json_body()
+            return self._json(mobile.pm_send(b.get("text"), b.get("via"), b.get("target"), dev["id"],
+                                             item=b.get("item")))
+        m = re.fullmatch(r"/actions/((?:dlg|perm)-[A-Za-z0-9]{1,40})/answer", p)
+        if m and method == "POST":
+            return self._json(mobile.answer(m.group(1), self._json_body()))
+        if route == ("GET", "/agents"):
+            return self._json({"items": mobile.agents_list()})
+        m = re.fullmatch(r"/agents/([^/]{1,120})/screen", p)
+        if m and method == "GET":
+            return self._json(mobile.agent_screen(m.group(1), (q.get("lines") or ["40"])[0]))
+        if route == ("POST", "/profile"):
+            return self._json(mobile.set_profile(self._json_body().get("profile")))
+        m = re.fullmatch(r"/tools/([A-Za-z0-9_.-]{1,40})/open", p)
+        if m and method == "POST":
+            self._body()
+            return self._json(mobile.tool_open(m.group(1)))
+        if route == ("POST", "/timer"):
+            b = self._json_body()
+            return self._json(mobile.timer(str(b.get("action") or ""), b.get("minutes"), b.get("label")))
+        if route == ("GET", "/voice/config"):
+            return self._json(voice_agora.decide())
+        if route == ("POST", "/voice/session"):
+            self._body()
+            return self._json(voice_agora.start_session(dev["id"]))
+        m = re.fullmatch(r"/voice/session/([a-f0-9]{1,40})/end", p)
+        if m and method == "POST":
+            ctype = (self.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            b = self._json_body() if ctype == "application/json" else (self._body() and {})
+            try:
+                return self._json(voice_agora.end_session(m.group(1), (b or {}).get("seconds")))
+            except core.DeskError as e:
+                raise mobile.ApiError(404, "not_found", e.message)
+        raise mobile.ApiError(404, "not_found", "Endpoint tidak ada.")
+
+    def _events(self, mobile_client=False):
         hub = self.server.hub
-        qq = hub.subscribe()
+        qq = hub.subscribe(mobile_client)
         try:
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -856,7 +1019,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     msg = qq.get(timeout=15)
                 except queue.Empty:
-                    msg = ": ping\n\n"
+                    msg = "event: ping\ndata: {}\n\n" if mobile_client else ": ping\n\n"
                 if msg is None:
                     break
                 self.wfile.write(msg.encode("utf-8"))
@@ -883,12 +1046,80 @@ def write_token(token, token_file=None):
 
 
 def make_server(host="127.0.0.1", port=DEFAULT_PORT, token=None, interval=0.5, agent_runner=None,
-                conflict_runner=None):
-    """Build (server, hub) without serving; used by `main` and the tests."""
+                conflict_runner=None, mobile_api=False):
+    """Build (server, hub) without serving; used by `main` and the tests. `mobile_api` switches /api/mobile/* on;
+    network listeners for the phone are added with `add_remote`."""
     core.ensure_dir()
     hub = Hub(interval, agent_runner, conflict_runner)
-    srv = Server((host, port), token or secrets.token_urlsafe(32), hub)
-    return srv, hub
+    token = token or secrets.token_urlsafe(32)
+    return Server((host, port), token, hub, mobile_api), hub
+
+
+def add_remote(srv, ip, tls, port=None, names=()):
+    """An HTTPS listener on `ip` that shares the token and hub of `srv` (same port unless given); in srv.extra."""
+    x = Server((ip, srv.server_address[1] if port is None else port), srv.token, srv.hub, srv.mobile_api, tls, names)
+    srv.extra.append(x)
+    return x
+
+
+class Network(object):
+    """The phone-facing listeners of `deskctl serve --mobile`. `sync()` follows the computer's addresses (another
+    Wi-Fi, Tailscale starting) and keeps mobile-server.json and the Bonjour announcement up to date."""
+
+    def __init__(self, srv, tls, fp, finder, token_file=""):
+        self.token_file = token_file
+        self.srv = srv
+        self.tls = tls
+        self.fp = fp
+        self.finder = finder              # () → {"lan": [ip…], "tailscale": ip or ""}
+        self.port = srv.server_address[1]
+        self.names = (lan.local_hostname(),)
+        self.listeners = {}               # ip → Server
+        self.failed = set()
+        self.bonjour = None
+        self.written = None
+
+    def sync(self, out=None):
+        found = self.finder()
+        want = [ip for ip in found["lan"] + [found["tailscale"]] if ip]
+        for ip in [ip for ip in self.listeners if ip not in want]:
+            x = self.listeners.pop(ip)
+            self.srv.extra.remove(x)
+            x.stop()
+        for ip in want:
+            if ip in self.listeners:
+                continue
+            try:
+                x = add_remote(self.srv, ip, self.tls, names=self.names)
+            except OSError as e:
+                if ip not in self.failed:
+                    sys.stderr.write("deskctl serve: cannot listen on %s:%d: %s\n" % (ip, self.port, e))
+                    self.failed.add(ip)
+                continue
+            self.failed.discard(ip)
+            x.start()
+            self.listeners[ip] = x
+            if out:
+                out.write("DESKWIDGETS_MOBILE https://%s:%d\n" % (ip, self.port))
+                out.flush()
+        now = ([ip for ip in found["lan"] if ip in self.listeners],
+               found["tailscale"] if found["tailscale"] in self.listeners else "")
+        if now != self.written:
+            self.written = now
+            mobile.write_server_info(self.port, now[0], now[1], self.fp, self.token_file)
+        if now[0] and self.bonjour is None:
+            self.bonjour = lan.bonjour_start(self.port, mobile.mac_name(), self.fp)
+        elif not now[0]:
+            lan.bonjour_stop(self.bonjour)
+            self.bonjour = None
+
+    def stop(self):
+        lan.bonjour_stop(self.bonjour)
+        for x in self.listeners.values():
+            x.stop()
+        self.listeners.clear()
+        del self.srv.extra[:]
+        mobile.clear_server_info()
 
 
 def main(argv=None):
@@ -897,12 +1128,30 @@ def main(argv=None):
     ap.add_argument("--port", type=int, default=DEFAULT_PORT)
     ap.add_argument("--open", action="store_true", help="open the dashboard in the default browser")
     ap.add_argument("--token-file", default=None)
+    ap.add_argument("--mobile", action="store_true",
+                    help="serve /api/mobile for the DeskWidgets Mobile app over HTTPS on this computer's LAN and "
+                         "Tailscale addresses (or only --host), besides 127.0.0.1")
+    ap.add_argument("--no-lan", action="store_true", help="with --mobile: do not listen on the local network")
     a = ap.parse_args(argv)
     core.ORIGIN_FROM_ENV = False      # this process's own pane is not the origin of web UI actions
-    if a.host not in ("127.0.0.1", "localhost", "::1"):
+    local = ("127.0.0.1", "localhost", "::1")
+    finder = None
+    if a.mobile:
+        # 127.0.0.1 stays plain HTTP for the web UI; everything the phone reaches is a separate HTTPS listener.
+        chosen = a.host if a.host not in local else ""
+        a.host = "127.0.0.1"
+        if chosen:
+            if not lan.client_allowed(chosen):
+                sys.stderr.write("deskctl serve: --mobile only listens on a LAN or Tailscale address, not on %s\n" % chosen)
+                return 2
+            ts = mobile._is_tailscale(chosen)
+            finder = lambda: {"lan": [] if ts else [chosen], "tailscale": chosen if ts else ""}
+        else:
+            finder = lambda: mobile.addresses(use_lan=not a.no_lan)
+    elif a.host not in local:
         sys.stderr.write("deskctl serve: warning: listening on %s, not only on this computer\n" % a.host)
     try:
-        srv, hub = make_server(a.host, a.port)
+        srv, hub = make_server(a.host, a.port, mobile_api=a.mobile)
     except OSError as e:
         sys.stderr.write("deskctl serve: cannot listen on %s:%d: %s\n" % (a.host, a.port, e))
         return 1
@@ -921,22 +1170,41 @@ def main(argv=None):
             except (ValueError, OSError):
                 pass
     hub.start()
-    t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.25}, name="deskwidgets-http", daemon=True)
-    t.start()
+    srv.start()
     sys.stdout.write("DESKWIDGETS_READY %s\n" % url)
     sys.stdout.flush()
+    network = None
+    if a.mobile:
+        try:
+            tls, fp = lan.ensure_cert()
+            network = Network(srv, tls, fp, finder, os.path.abspath(token_path))
+            network.sync(sys.stdout)
+        except core.DeskError as e:
+            sys.stderr.write("deskctl serve: warning: %s; the mobile API is on 127.0.0.1 only\n" % e.message)
+        if network and not network.listeners:
+            sys.stderr.write("deskctl serve: warning: no LAN or Tailscale address yet; the mobile API is on "
+                             "127.0.0.1 only until the Mac joins a network\n")
+        if not network or not network.listeners:
+            sys.stdout.write("DESKWIDGETS_MOBILE http://127.0.0.1:%d\n" % port)
+            sys.stdout.flush()
     sys.stderr.write("deskctl serve: token in %s\n" % token_path)
     if a.open:
         threading.Thread(target=webbrowser.open, args=("%s/?token=%s" % (url, srv.token),), daemon=True).start()
     try:
+        next_sync = time.time() + SYNC_SECONDS
         while not stop.wait(0.5):
-            pass
+            if network and time.time() >= next_sync:
+                try:
+                    network.sync(sys.stdout)
+                except Exception as e:    # keep serving whatever happens
+                    sys.stderr.write("deskctl serve: network check error: %s\n" % e)
+                next_sync = time.time() + SYNC_SECONDS
     except KeyboardInterrupt:
         pass
-    srv.shutting_down.set()
     hub.stop()
-    srv.shutdown()
-    srv.server_close()
+    if network:
+        network.stop()
+    srv.stop()
     # Close the file before removing it: Windows cannot delete a file that is still open.
     try:
         with open(token_path, encoding="utf-8") as f:

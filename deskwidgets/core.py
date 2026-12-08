@@ -936,12 +936,13 @@ def task_owner(it):
     return None
 
 
-def item_owner(iid):
-    """task_owner() of task `iid` in the current task list (None when there is no such task)."""
+def item_owner(iid, profile=None):
+    """task_owner() of task `iid` in the task list of `profile` (default: the current one); None when there is no
+    such task."""
     iid = str(iid or "").lstrip("#")
     if not iid:
         return None
-    return task_owner(next((i for i in audit_read()["items"] if str(i.get("id")) == iid), None))
+    return task_owner(next((i for i in audit_read(profile)["items"] if str(i.get("id")) == iid), None))
 
 
 def _audit_load():
@@ -1007,9 +1008,10 @@ def _item_timer(it):
     return None
 
 
-def audit_read():
-    """audit.json for display: {title, updatedAt, items, exists}; never raises for a missing file."""
-    p = audit_path()
+def audit_read(profile=None):
+    """audit.json (or the list of `profile`) for display: {title, updatedAt, items, exists}; never raises for a
+    missing file."""
+    p = audit_path(profile)
     if not os.path.exists(p):
         return {"exists": False, "title": "Audit UI", "items": []}
     try:
@@ -1017,7 +1019,7 @@ def audit_read():
         if not isinstance(d, dict):
             raise ValueError
     except (OSError, ValueError):
-        return {"exists": True, "error": "%s tidak valid" % _audit_name(), "title": "Audit UI", "items": []}
+        return {"exists": True, "error": "%s tidak valid" % os.path.basename(p), "title": "Audit UI", "items": []}
     items = [i for i in d.get("items", []) if isinstance(i, dict)]
     return {"exists": True, "title": d.get("title") or "Audit UI", "updatedAt": d.get("updatedAt"), "items": items}
 
@@ -1408,6 +1410,44 @@ def audit_set(iid, field, value):
             set_owner(it)
         _save_audit(d)
     res.say("audit #%s: %s = %r" % (iid, field, it.get(field)))
+    res.data["item"] = it
+    return res
+
+
+MANUAL_STATUSES = ("belum", "berjalan", "selesai")
+
+
+def audit_manual_status(iid, status, profile=None):
+    """Manual task mode (Marketing / Design profiles; port of ManualTasks.setStatus in Sources/TaskManual.swift):
+    belum | berjalan | selesai with the same time fields and history as deskctl, but no timer and no calendar.
+    `profile` picks that profile's list without touching TASKS_PROFILE (the server is multi-threaded)."""
+    res = Result()
+    if status not in MANUAL_STATUSES:
+        raise DeskError("status harus salah satu dari: %s" % ", ".join(MANUAL_STATUSES))
+    with locked():
+        p = audit_path(profile)
+        d = load(p) if profile and os.path.exists(p) else _audit_load()
+        it = _find(d, iid)
+        if str(it.get("status") or "belum").lower() != status:
+            for k in HOLD_FIELDS + ("calKey",):
+                it.pop(k, None)
+            it["status"] = status
+            now = now_iso()
+            if status == "berjalan":
+                it["startedAt"] = now
+                it.pop("finishedAt", None)
+                it.setdefault("createdAt", now)
+                add_history(it, "mulai")
+            elif status == "selesai":
+                it["finishedAt"] = now
+                add_history(it, "selesai")
+            else:
+                it.pop("startedAt", None)
+                it.pop("finishedAt", None)
+                add_history(it, "belum")
+            d["updatedAt"] = now_iso()
+            write_atomic(p, d)
+    res.say("audit #%s: %s" % (iid, status))
     res.data["item"] = it
     return res
 
@@ -2613,7 +2653,10 @@ def _hook_dialog_from(obj, can_send_keys, pending=0):
         return None
     msg = obj.get("message") or ""
     where = os.path.basename(str(obj.get("cwd") or "").rstrip("/\\")) or None
-    extra = {"pane": obj.get("pane") or None, "tab": obj.get("tab") or None, "pending": pending}
+    # paneBackend must travel with the pane: hook_origin() takes a missing one as herdr, so a tmux popup would be
+    # answered through herdr, or in another session when herdr says it has no such pane.
+    extra = {"pane": obj.get("pane") or None, "paneBackend": obj.get("paneBackend") or None,
+             "tab": obj.get("tab") or None, "pending": pending}
     if not hook_is_permission(obj):
         return None             # idle_prompt and other notifications never pop up (older files may still hold one)
     return dict({"id": obj["id"], "kind": "permission", "title": where, "question": msg or None,
@@ -2640,14 +2683,26 @@ def hook_dialog(can_send_keys, can_read=False):
     if mode == "off":
         return None
     # The web UI does not parse the terminal screen, so hook events are shown on every backend unless "off".
-    rules = pm_rules(c)
-    evs = [e for e in hook_events() if pm_session_ok(e, rules)]
-    live = [d for d in (_hook_dialog_from(e, can_send_keys) for e in evs) if d]
+    live = hook_dialogs(can_send_keys, c)
     if not live:
         return None
     d = live[-1]
     d["pending"] = len(live) - 1
     return d
+
+
+def hook_dialogs(can_send_keys, c=None):
+    """Every open PM popup (one per session/pane), oldest first; [] when pm.hookPopups is "off"."""
+    if c is None:
+        try:
+            c = load_config()
+        except DeskError:
+            c = {}
+    if isinstance(c.get("pm"), dict) and c["pm"].get("hookPopups", "auto") == "off":
+        return []
+    rules = pm_rules(c)
+    evs = [e for e in hook_events() if pm_session_ok(e, rules)]
+    return [d for d in (_hook_dialog_from(e, can_send_keys) for e in evs) if d]
 
 
 def hook_clear(event_id):

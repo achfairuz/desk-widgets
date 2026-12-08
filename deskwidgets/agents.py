@@ -99,7 +99,7 @@ def _clip(s, n=160):
 
 
 def classify(screen):
-    """{"kind", "title", "snippet": [..], "options": [..]} for the bottom of a pane's screen (never None)."""
+    """{"kind", "title", "snippet": [..], "options": [..], "selected": index or None} for the bottom of a pane's screen (never None)."""
     raw = ANSI_RE.sub("", screen or "").replace("\r", "").split("\n")
     lines = [_strip_box(l) for l in raw]
     while lines and not lines[-1]:
@@ -115,9 +115,12 @@ def classify(screen):
     low_region = "\n".join(region).lower()
     low_bottom = "\n".join(bottom[-30:]).lower()
     opts = []
+    sel = None           # index of the option the cursor (❯) is on
     for l in region:
         m = OPTION_RE.match(l)
         if m:
+            if m.group(1) and sel is None:
+                sel = len(opts)
             opts.append(m.group(3).strip())
     first_opt = next((i for i, l in enumerate(region) if OPTION_RE.match(l)), None)
     head = [l for l in (region[:first_opt] if first_opt is not None else region)
@@ -131,7 +134,7 @@ def classify(screen):
         q = next((l for l in bottom[-30:] if "trust" in l.lower() and "?" in l), "Is this a project you trust?")
         q = q[:q.index("?") + 1]  # the sentence goes on after the question ("(Like your own code, …")
         return {"kind": "trust", "title": "Trust this folder?", "snippet": [_clip(q), _clip(path)] if path else [_clip(q)],
-                "options": opts}
+                "options": opts, "selected": sel}
 
     # 2. Tool permission ("Do you want to proceed?", "Do you want to make this edit to x?", …).
     q = next((l for l in reversed(head) if l.lower().startswith(("do you want to", "would you like to"))
@@ -144,21 +147,21 @@ def classify(screen):
         body = next((l for l in rest if l != header), "")
         title = header or "Permission"
         snippet = [_clip((header + ": " + body) if header and body else (header or body or title))] + [_clip(q)]
-        return {"kind": "permission", "title": _clip(title, 60), "snippet": snippet, "options": opts}
+        return {"kind": "permission", "title": _clip(title, 60), "snippet": snippet, "options": opts, "selected": sel}
 
     # 3. Any other menu or question.
     if opts and (has_footer or len(opts) >= 2):
         head = [l for l in head if not ("☐" in l or "☒" in l or l.startswith("←"))] or head
         question = next((l for l in head if l.endswith("?")), head[0] if head else "Choose an option")
         return {"kind": "choice", "title": _clip(question, 60),
-                "snippet": [_clip(question), _clip(" / ".join(opts[:4]), 120)], "options": opts}
+                "snippet": [_clip(question), _clip(" / ".join(opts[:4]), 120)], "options": opts, "selected": sel}
     if re.search(r"(?im)^\s*mcp server .+ requests your input\s*$", "\n".join(region)):
         return {"kind": "choice", "title": "MCP input", "snippet": [_clip(head[0] if head else "MCP input")],
-                "options": opts}
+                "options": opts, "selected": sel}
 
     # 4. Blocked without a recognised dialog.
     tail = [l for l in bottom if l and not _is_sep(l)][-2:]
-    return {"kind": "other", "title": "Waiting for you", "snippet": [_clip(l) for l in tail], "options": opts}
+    return {"kind": "other", "title": "Waiting for you", "snippet": [_clip(l) for l in tail], "options": opts, "selected": sel}
 
 
 # ---------------------------------------------------------------------------------------------------------
