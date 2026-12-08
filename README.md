@@ -17,6 +17,7 @@ or an answer.
 
 [Download](#download) · [Installation](#installation) · [Quick start](#quick-start) ·
 [Claude Code](#connecting-to-claude-code) · [Agents waiting](#agents-waiting-for-you) · [PR conflicts](#pr-conflicts) ·
+[MCP hub](#mcp-hub) ·
 [Configuration](#configuration) ·
 [FAQ](#troubleshooting--faq)
 
@@ -570,6 +571,42 @@ deskctl config set conflicts.enabled false                # turn it off everywhe
 Without `gh`, or when `gh` is not logged in, no badge is shown and `deskctl audit conflicts --once` says why
 (*install gh … then gh auth login*, or *run gh auth login*) and exits with status 1. Point to another binary with
 `deskctl config set conflicts.ghPath /path/to/gh`.
+
+## MCP hub
+
+Add an MCP server once and every AI tool on this computer can use it. DeskWidgets keeps one list (`mcp.json` in the
+data folder) and copies it to the tools it finds:
+
+| Tool | Where | Server types |
+|---|---|---|
+| Claude Code | user scope, through `claude mcp add-json` / `remove` (`~/.claude.json` is only read) | stdio, http, sse |
+| Codex | `[mcp_servers.<name>]` in `~/.codex/config.toml` | stdio, http |
+| Claude Desktop | `claude_desktop_config.json` | stdio |
+| Cursor | `~/.cursor/mcp.json` | stdio, http, sse |
+| Gemini CLI | `~/.gemini/settings.json` | stdio, http, sse |
+
+```bash
+deskctl mcp add files -- npx -y @modelcontextprotocol/server-filesystem ~/Documents
+deskctl mcp add docs --url https://mcp.example.com/mcp --secret Authorization     # asks for the value
+deskctl mcp sync --dry-run      # what would change
+deskctl mcp sync                # write it
+deskctl mcp status              # per tool: in sync / differs / conflict / not installed
+deskctl mcp import claude       # pull servers a tool already has into the list
+```
+
+`add`, `remove`, `enable`, `disable` and `import` only change the list; add `--sync` to copy right away. In the macOS
+app the same actions are under the cloud menu → **MCP** (toggling or adding there syncs immediately). Tools that are
+already running must be restarted (Claude Code: `/mcp` or a new session) to load a change.
+
+- **Your own servers are never touched.** Only names DeskWidgets wrote are updated or removed. If a tool already has
+  a different server with the same name, it is reported as a conflict. `import <tool> --manage` hands an existing
+  entry over to DeskWidgets.
+- **Secrets.** Values given with `--secret`, and env vars or headers whose name looks like a credential, are stored in
+  `mcp-secrets.json` (mode 600) and shown as `****`. They are written in clear text into each tool's own config,
+  which is how those tools read them. Prefer `--secret NAME` (prompted) over `NAME=value`, which stays in your shell
+  history. While syncing Claude Code the definition is a command argument, visible in the process list for a moment.
+- **Backups.** Each config file is copied to `mcp-backups/<tool>/` before a change (the last 5, mode 600).
+- `mcp sync` adds programs your AI tools will run. Do not put `deskctl mcp` on an agent's auto-allow list.
 
 ## Multiple repositories
 

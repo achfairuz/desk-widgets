@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### MCP hub: one list of MCP servers for every AI tool
+
+- `deskctl mcp list|add|remove|enable|disable|sync|status|import|path`: servers are kept in `mcp.json` (secret values
+  in `mcp-secrets.json`, mode 600) and copied to Claude Code (user scope, through the `claude` CLI), Codex, Claude
+  Desktop, Cursor and Gemini CLI, whichever are installed.
+- Only servers DeskWidgets added are changed or removed. A server of yours with the same name is reported as a
+  conflict, never overwritten. Config files are backed up before writing (5 per tool).
+- macOS app: cloud menu → **MCP** (enable/disable, add, import, sync, status, open `mcp.json`).
+
 ### A question about a task goes to the tab that works on it
 
 - Fix: a prompt about a task (`[Widget Audit #id] …`) ignored who was working on it and went to the active / picked

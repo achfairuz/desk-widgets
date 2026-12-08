@@ -26,6 +26,7 @@ import Foundation
 // - route [send <teks> | answer <teks>]: rute sungguhan dari pm-sessions.json / pm-hook-event.json di folder data
 //              (cek pane lewat herdr). `send`: kirim seperti widget Prompt; `answer`: balas popup hook terbaru ke
 //              pane asalnya. Untuk uji dengan DESKWIDGETS_HOME sementara + pane uji
+// - mcp      : submenu MCP + form Tambah MCP (arg: file PNG jendela); lihat MCPHubSelfTest.swift
 // - island   : aturan Dynamic Island (kejadian yang melebarkan, kembali kompak, isi per profil, posisi/lebar
 //              dengan dan tanpa notch, config default nyala); lihat IslandSelfTest.swift
 enum SelfTest {
@@ -195,6 +196,8 @@ enum SelfTest {
             return DragSelfTest.run()
         case "island":
             return IslandSelfTest.run()
+        case "mcp":
+            return MCPSelfTest.run(arg)
         case "tools":
             return ProfileToolsSelfTest.tools()
         case "resize":
