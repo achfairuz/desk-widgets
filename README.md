@@ -707,7 +707,7 @@ deskctl serve --mobile            # prints DESKWIDGETS_MOBILE https://192.168.x.
 deskctl mobile pair               # QR + 6-digit code (5 minutes, single use); also menu bar › "Sambungkan HP…"
 deskctl mobile status             # server, phones, relay
 deskctl mobile devices            # paired phones;  deskctl mobile revoke <id|name>
-deskctl mobile voice              # voice mode now (agora / device) and this month's minutes
+deskctl mobile voice              # voice mode, voice call status, minutes used (STT total, RTC this month)
 ```
 
 **Away from home (optional relay).** The Mac app can pass the phone's requests through Agora Signaling, end-to-end
@@ -728,8 +728,24 @@ it to yourself and use a project that has nothing else in it.
 Voice works without any setup (the phone's own speech recognition). For Agora Real-Time STT set
 `deskctl config set agora.appId <app id>` and put `{"appCertificate": "…", "customerId": "…", "customerSecret": "…"}`
 in `agora-secrets.json` in the data folder with `chmod 600`. Real-Time STT is billed per minute by Agora and only 300
-minutes are free, so the defaults are `agora.freeMinutes` 300 and `agora.switchAtRemaining` 30: with less than 30
-minutes left the phone goes back to its own speech recognition.
+minutes are free, **once per company, not per month**, so the usage in `voice-usage.json` is a running total (older
+monthly logs are added up). The defaults are `agora.freeMinutes` 300 and `agora.switchAtRemaining` 30: with less than
+30 minutes left the phone goes back to its own speech recognition. RTC audio minutes (10,000 free per month) are
+logged per month, for information.
+
+**Talking with the PM (optional, "Ngobrol").** With the Agora credentials above, the phone and the Mac can have a
+spoken conversation: you talk, the PM answers with `deskctl reply`, and the Mac says the answer out loud on the phone
+(macOS `say`, Indonesian voice Damayanti) over the same Agora RTC channel. Nothing is played on the Mac, its
+microphone is not used, and no port is opened.
+
+1. `./fetch-agora-sdk.sh && ./build.sh --install` (also downloads Agora's RTC SDK, about 80 MB).
+2. Install the updated skill (`skills/deskwidgets/SKILL.md`, e.g. with `./install.sh`) so the PM answers aloud, and
+   restart the app and `deskctl serve --mobile`.
+3. Check with `deskctl mobile voice`.
+
+Settings: `voice.tts.voice` (any `say -v '?'` name), `voice.tts.rate` (words per minute), `voice.call.maxMinutes`
+(15), `voice.call.filler` (true). A call ends by itself at the limit or after 60 seconds without the phone. A call
+uses one STT minute and two RTC minutes (phone and Mac) per minute.
 
 ## Troubleshooting / FAQ
 

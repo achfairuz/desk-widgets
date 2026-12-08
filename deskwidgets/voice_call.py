@@ -181,7 +181,7 @@ def availability(c=None, decision=None):
         return out
     bot = bot_info()
     if bot is None:
-        out.update(reason="appNotRunning", detail="app DeskWidgets (macOS) tidak jalan")
+        out.update(reason="appNotRunning", detail="app DeskWidgets (macOS) tidak jalan atau masih versi lama")
     elif not bot.get("sdk"):
         out.update(reason="noSDK", detail="app dibangun tanpa SDK Agora RTC (./fetch-agora-sdk.sh lalu ./build.sh)")
     elif _seconds_left(d["usage"]) < MIN_CALL_SEC:

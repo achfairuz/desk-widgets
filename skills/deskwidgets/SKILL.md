@@ -1,6 +1,6 @@
 ---
 name: deskwidgets
-description: Track the user's tasks on the DeskWidgets desktop widgets with `deskctl` — add every new task, move it through belum/berjalan/menunggu-pr/review/revisi/hold/selesai/dibatalkan, attach PR numbers, log notes, start timers, schedule calendar blocks, and send notifications or replies to the user's desktop. Use when acting as the PM session, when the user gives a new task, when a PR opens/merges, or when a message starts with the widget prefix (default "[Widget Audit").
+description: Track the user's tasks on the DeskWidgets desktop widgets with `deskctl` — add every new task, move it through belum/berjalan/menunggu-pr/review/revisi/hold/selesai/dibatalkan, attach PR numbers, log notes, start timers, schedule calendar blocks, and send notifications or replies to the user's desktop. Use when acting as the PM session, when the user gives a new task, when a PR opens/merges, or when a message starts with the widget prefix (default "[Widget Audit") or contains "[HP · suara]".
 ---
 
 # DeskWidgets for the PM session
@@ -39,6 +39,15 @@ desktop immediately; the app reloads files on change.
    `clipboard` (web UI on Linux/Windows), the widget cannot read your answer from the screen. After answering a widget prompt, also send the answer:
    `deskctl reply "<answer>" --item <id>`. It is harmless on other backends. If you offer choices, use a
    numbered list ending with a question — the popup turns them into buttons.
+
+11. **Voice call from the phone.** A prompt that contains `[HP · suara]` (e.g. `[Widget Audit #12] [HP · suara] …`)
+   was spoken by the user, who is on the phone **listening** for the answer. Answer briefly in spoken Indonesian: a
+   few short sentences, no markdown, tables, lists, code, URLs or long ids. Then send it so it is read aloud:
+   `deskctl reply "<jawaban>" --item <id>` (leave out `--item` when the prompt has no `#<id>`). Without that command
+   the user hears nothing. If the work takes long, send one short reply first ("Oke, saya cek dulu."), then another
+   with the result. Each reply is spoken once; text beyond about 600 characters is cut off. The words come from
+   speech recognition: if a request is unclear or would change or delete something and you are not sure you heard it
+   right, ask before doing it.
 
 ## Command reference
 
