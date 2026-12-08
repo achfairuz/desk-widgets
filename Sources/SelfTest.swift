@@ -31,6 +31,7 @@ import Foundation
 //              dengan dan tanpa notch, config default nyala); lihat IslandSelfTest.swift
 // - mobilepair : "Sambungkan HP" (kode 6 digit, file 600, isi QR sesuai docs/mobile-api.md); pakai DESKWIDGETS_HOME sementara
 // - relay    : relay HP (amplop AES-GCM, anti-ulangan, potongan, batasan path) dengan transport loopback
+// - voice    : bot "suara PM" (`say` → PCM → audio source tiruan, antrean, potong, keluar sendiri), tanpa Agora
 enum SelfTest {
     static func runIfRequested() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -208,6 +209,8 @@ enum SelfTest {
             return MobilePair.selfTest()
         case "relay":
             return RelaySelfTest.run()
+        case "voice":
+            return VoiceSelfTest.run()
         case "island-live":
             return IslandSelfTest.live(arg)
         default:
