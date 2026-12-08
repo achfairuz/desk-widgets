@@ -164,6 +164,8 @@ USAGE = """Pakai:
                                           juga melayani app HP "DeskWidgets Mobile" (/api/mobile) lewat HTTPS di
                                           IP LAN (Wi-Fi) dan Tailscale Mac ini (atau hanya --host) + 127.0.0.1
   deskctl mobile pair [--json]            QR + kode 6 digit untuk menyambungkan HP (5 menit, sekali pakai)
+  deskctl mobile status [--json]          server, jumlah HP, dan relay (Agora)
+  deskctl config set relay.appId <id>     relay untuk di luar Wi-Fi (proyek Agora khusus, tanpa App Certificate)
   deskctl mobile devices [--json]         HP yang tersambung
   deskctl mobile revoke <id|nama>         cabut akses satu HP
   deskctl mobile voice [--json]           mode suara sekarang (agora/device) + pemakaian menit bulan ini
@@ -266,6 +268,9 @@ def _config(o, sub, args):
         for t in e["templates"]:
             o.print("template: %-16s -> %s" % (t.get("label"), t.get("text") or t.get("label")))
         o.print("kalender: %s" % e["calendar"])
+        from . import mobile
+        rid = mobile.relay_app_id(c)
+        o.print("relay   : %s" % (("App ID " + mobile.mask(rid)) if rid else "mati (relay.appId kosong)"))
         th = c.get("theme") if isinstance(c.get("theme"), dict) else {}
         o.print("tema    : %s" % (th.get("name") or "(bawaan)"))
         o.print("default : %s" % (e["default"] or "(belum ada)"))
@@ -308,6 +313,14 @@ def _config(o, sub, args):
             v = json.loads(args[1])
         except ValueError:
             v = args[1]
+        if args[0] == "relay.appId":
+            from . import mobile
+            v = args[1].strip()
+            if not mobile.APP_ID_RE.match(v):
+                raise core.DeskError("relay.appId harus 32 digit heksadesimal (App ID dari Agora Console)")
+            if v == str(getk(c, "agora.appId") or ""):
+                raise core.DeskError("relay.appId harus proyek Agora yang berbeda dari agora.appId (relay memakai "
+                                     "proyek tanpa App Certificate)")
         if args[0] == "profile.name":
             v = core.norm_profile(v)
             if not v:
@@ -978,7 +991,7 @@ def _mobile(o, args):
             o.print("Sidik  : %s" % " ".join(r["fp"][i:i + 4].upper() for i in range(0, 16, 4)))
         o.print("Berlaku: 5 menit, sekali pakai (sampai %s)" % r["expiresAt"][11:16])
     elif sub == "devices" and len(args) == 1:
-        devs = [{k: v for k, v in d.items() if k != "tokenHash"} for d in mobile.devices()]
+        devs = [{k: v for k, v in d.items() if k not in ("tokenHash", "relayKey")} for d in mobile.devices()]
         if as_json:
             o.print(json.dumps(devs, ensure_ascii=False, indent=2))
             return
@@ -991,6 +1004,23 @@ def _mobile(o, args):
     elif sub == "revoke" and len(args) == 2:
         for d in mobile.revoke(args[1]):
             o.print("akses dicabut: %s (%s)" % (d.get("name") or "", d["id"]))
+    elif sub == "status" and len(args) == 1:
+        info, relay = mobile.server_info(), mobile.relay_status()
+        n = len(mobile.devices())
+        if as_json:
+            o.print(json.dumps({"server": {"running": bool(info), "port": (info or {}).get("port"),
+                                           "lan": (info or {}).get("lan") or [],
+                                           "tailscale": (info or {}).get("tailscale") or ""},
+                                "devices": n, "relay": relay}, ensure_ascii=False, indent=2))
+            return
+        if info:
+            hosts = list(info.get("lan") or []) + [x for x in [info.get("tailscale")] if x]
+            o.print("server : jalan, port %s di %s" % (info.get("port"), ", ".join(hosts) or "127.0.0.1 saja"))
+        else:
+            o.print("server : tidak jalan (nyalakan: deskctl serve --mobile)")
+        o.print("HP     : %d tersambung" % n)
+        o.print("relay  : %s%s%s" % (relay["state"], (" — " + relay["detail"]) if relay["detail"] else "",
+                                     (" (App ID %s)" % relay["appId"]) if relay["configured"] else ""))
     elif sub == "voice" and len(args) == 1:
         d = voice_agora.decide()
         if as_json:
@@ -1001,7 +1031,8 @@ def _mobile(o, args):
         o.print("pemakaian  : %s dari %s menit bulan ini (pindah ke device saat sisa < %s; reset %s)" % (
             u["usedMinutes"], u["freeMinutes"], u["switchAtRemaining"], u["resetAt"][:10]))
     else:
-        usage_exit(o, "pakai: deskctl mobile pair [--json] | devices [--json] | revoke <id|nama> | voice [--json]")
+        usage_exit(o, "pakai: deskctl mobile pair [--json] | status [--json] | devices [--json] | revoke <id|nama>"
+                      " | voice [--json]")
 
 
 def run(argv, o):

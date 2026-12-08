@@ -173,6 +173,7 @@ final class MobilePairModel: ObservableObject {
     @Published var pairing: MobilePairing?
     @Published var remaining = 0
     @Published var paired = false
+    @Published var relay = ""
     private var timer: Timer?
 
     func renew() {
@@ -188,6 +189,7 @@ final class MobilePairModel: ObservableObject {
     func stop() { timer?.invalidate(); timer = nil }
 
     private func tick() {
+        relay = RelayService.statusLine()
         guard let p = pairing else { return }
         remaining = max(0, Int(p.expires.timeIntervalSinceNow.rounded()))
         if remaining > 0, !MobilePair.isPending(p.code) { paired = true; stop() }
@@ -204,6 +206,7 @@ struct MobilePairView: View {
                 if model.paired {
                     Image(systemName: "checkmark.circle.fill").font(.system(size: 56)).foregroundStyle(.green)
                     Text("HP tersambung").font(.title3.bold())
+                    Text(model.relay).font(.caption).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 } else if model.remaining == 0 {
                     Text("Kode sudah kedaluwarsa").font(.headline)
                 } else {
@@ -223,6 +226,7 @@ struct MobilePairView: View {
                     }
                     Text("Berlaku \(model.remaining / 60):\(String(format: "%02d", model.remaining % 60)) · sekali pakai")
                         .font(.caption).foregroundStyle(.secondary)
+                    Text(model.relay).font(.caption).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     if !p.serverRunning {
                         Text("Server mobile belum jalan. Jalankan di terminal:\ndeskctl serve --mobile")
                             .font(.caption).multilineTextAlignment(.center).foregroundStyle(.orange).textSelection(.enabled)

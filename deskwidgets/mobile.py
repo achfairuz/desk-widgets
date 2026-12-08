@@ -7,12 +7,18 @@ widgets already do: prompts go through backends.send_prompt (same routing as the
 backends.answer_dialog, agents through deskwidgets/agents.py, tasks through the audit functions of core.
 
 Files in the data folder (all written 0600):
-    mobile-devices.json   {"devices": [{"id", "name", "platform", "tokenHash", "createdAt", "lastSeenAt"}]}
+    mobile-devices.json   {"devices": [{"id", "name", "platform", "tokenHash", "relayKey", "createdAt", "lastSeenAt"}]}
     mobile-pairing.json   {"code", "createdAt", "expiresAt", "fails", "lockedUntil"}   (also written by the macOS app)
     mobile-server.json    {"host", "port", "lan", "tailscale", "fp", "pid", "at"} while `deskctl serve --mobile` runs
     mobile-pm.json        {"items": [...]} messages the phone sent to the PM
+    mobile-relay.json     {"macId"}: this Mac's name on the Agora relay
+    relay-status.json     what the macOS app's relay is doing (written by Sources/RelayService.swift)
+
+Relay (away from the Wi-Fi): the macOS app logs in to Agora Signaling and passes end-to-end encrypted requests on
+to this server on 127.0.0.1 (Sources/RelayCore.swift). Here: the per-phone key and what `deskctl mobile status` shows.
 """
 
+import base64
 import datetime
 import hashlib
 import hmac
@@ -112,10 +118,10 @@ def server_info():
     return d
 
 
-def write_server_info(port, lan_ips, tailscale, fp):
+def write_server_info(port, lan_ips, tailscale, fp, token_file=""):
     core.write_atomic(server_info_path(), {
         "host": (list(lan_ips) + [tailscale])[0], "port": port, "lan": list(lan_ips), "tailscale": tailscale,
-        "fp": fp, "pid": os.getpid(), "at": core.now_iso()})
+        "fp": fp, "tokenFile": token_file, "pid": os.getpid(), "at": core.now_iso()})
 
 
 def addresses(use_lan=True):
@@ -201,7 +207,8 @@ def pair_start():
 
 
 def pair(code, device_name, platform):
-    """POST /api/mobile/pair → {"deviceToken", "deviceId", "macName", "profile", "port", "fp", "addresses"}."""
+    """POST /api/mobile/pair → {"deviceToken", "deviceId", "macName", "profile", "port", "fp", "addresses",
+    "relay"}."""
     code = str(code or "").strip()
     now = datetime.datetime.now().astimezone()
     with core.locked():
@@ -234,12 +241,12 @@ def pair(code, device_name, platform):
         token = secrets.token_urlsafe(32)
         dev = {"id": secrets.token_hex(6), "name": " ".join(str(device_name or "HP").split())[:60] or "HP",
                "platform": re.sub(r"[^a-z0-9_-]", "", str(platform or "").lower())[:20],
-               "tokenHash": _hash(token), "createdAt": core.now_iso(), "lastSeenAt": core.now_iso()}
+               "relayKey": _new_relay_key(), "tokenHash": _hash(token), "createdAt": core.now_iso(), "lastSeenAt": core.now_iso()}
         devs = devices()
         devs.append(dev)
         _devices_save(devs)
     return dict(connection(), deviceToken=token, deviceId=dev["id"], macName=mac_name(),
-                profile=core.profile_name(core.load_config()))
+                profile=core.profile_name(core.load_config()), relay=relay_info(dev["id"]))
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -293,6 +300,81 @@ def revoke(key):
             raise core.DeskError("perangkat %r tidak ada (lihat: deskctl mobile devices)" % k)
         _devices_save([d for d in devs if d not in hit])
     return hit
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Relay (Agora Signaling, App ID only): configuration and the per-phone key
+
+APP_ID_RE = re.compile(r"^[0-9a-fA-F]{32}$")
+
+
+def _new_relay_key():
+    return base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+
+
+def relay_app_id(c=None):
+    """config.json relay.appId, or "" (relay off)."""
+    c = c if c is not None else core.load_config()
+    r = c.get("relay") if isinstance(c.get("relay"), dict) else {}
+    v = str(r.get("appId") or "").strip()
+    return v if APP_ID_RE.match(v) else ""
+
+
+def mask(app_id):
+    return "%s…%s" % (app_id[:4], app_id[-4:]) if app_id else ""
+
+
+def mac_user_id():
+    """This Mac's user id on the relay ("mac-<12 hex>"), made once."""
+    p = core.path("mobile-relay.json")
+    with core.locked():
+        d = core.load_or(p, None)
+        mid = d.get("macId") if isinstance(d, dict) else None
+        if not (isinstance(mid, str) and re.fullmatch(r"[0-9a-f]{12}", mid)):
+            mid = secrets.token_hex(6)
+            core.write_atomic(p, {"macId": mid})
+    return "mac-" + mid
+
+
+def relay_info(device_id, c=None):
+    """What one phone needs to use the relay; also GET /api/mobile/relay (direct connection only: it carries the
+    key). A phone paired before the relay existed gets its key here."""
+    app_id = relay_app_id(c)
+    mac = mac_user_id()
+    with core.locked():
+        devs = devices()
+        dev = next((d for d in devs if d["id"] == device_id), None)
+        if dev is None:
+            raise ApiError(401, "unauthorized", "Perangkat tidak dikenal.")
+        if not dev.get("relayKey"):
+            dev["relayKey"] = _new_relay_key()
+            _devices_save(devs)
+    return {"enabled": bool(app_id), "appId": app_id, "key": dev["relayKey"], "userId": "phone-" + device_id,
+            "macUserId": mac}
+
+
+def relay_status(c=None):
+    """{"configured", "appId" (masked), "state", "detail", "lastRequestAt"}: config plus what the app last wrote."""
+    app_id = relay_app_id(c)
+    out = {"configured": bool(app_id), "appId": mask(app_id), "state": "off", "detail": "relay.appId belum diatur",
+           "lastRequestAt": None}
+    if not app_id:
+        return out
+    d = core.load_or(core.path("relay-status.json"), None)
+    alive = isinstance(d, dict) and isinstance(d.get("pid"), int) and d["pid"] > 0
+    if alive and os.name == "posix":
+        try:
+            os.kill(d["pid"], 0)
+        except ProcessLookupError:
+            alive = False
+        except OSError:
+            pass
+    if not alive:
+        out.update(state="appNotRunning", detail="app DeskWidgets (macOS) tidak jalan")
+    else:
+        out.update(state=str(d.get("state") or "?"), detail=str(d.get("detail") or ""),
+                   lastRequestAt=d.get("lastRequestAt"))
+    return out
 
 
 # ---------------------------------------------------------------------------------------------------------

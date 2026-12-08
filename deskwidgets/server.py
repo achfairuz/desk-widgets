@@ -578,6 +578,13 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Sec-Fetch-Site") == "cross-site" and not origin:
             raise HTTPError(403, "cross-site request refused")
 
+    def _check_relayed(self, p):
+        """A request the macOS app took from the Agora relay (it comes from 127.0.0.1): only the mobile API, and
+        nothing that has to happen on a direct connection (pairing, the relay key, the event stream)."""
+        if not self._is_local() or not p.startswith("/api/mobile/") or \
+                p[len("/api/mobile/"):].split("/")[0] in ("pair", "events", "relay"):
+            raise HTTPError(403, "not available through the relay")
+
     def _check_token(self, allow_query=False, query=None):
         tok = self.headers.get("X-DeskWidgets-Token") or ""
         if not tok and allow_query and query is not None:
@@ -620,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if self.headers.get("X-DeskWidgets-Relay-Device") is not None:
+                self._check_relayed(p)
             if p.startswith("/api/mobile/"):
                 self._mobile(method, p[len("/api/mobile"):], q)
             elif not self._is_local() and p != "/api/health":
@@ -701,6 +710,9 @@ class Handler(BaseHTTPRequestHandler):
         if self.headers.get("Sec-Fetch-Site") == "cross-site":
             raise HTTPError(403, "cross-site request refused")
         route = (method, p)
+        if route == ("GET", "/relay/actions"):      # the macOS app's relay: short notices for new actions
+            return self._json({"items": [{"id": a["id"], "kind": a["kind"], "title": str(a["title"])[:200]}
+                                         for a in mobile.actions()]})
         if route == ("GET", "/state"):
             return self._json(self._state())
         if route == ("GET", "/config"):
@@ -925,7 +937,8 @@ class Handler(BaseHTTPRequestHandler):
         if not tok and q is not None:
             tok = (q.get("token") or [""])[0]
         dev = mobile.authenticate(tok)
-        if not dev:
+        relayed = self.headers.get("X-DeskWidgets-Relay-Device")
+        if not dev or (relayed is not None and relayed != dev["id"]):
             raise mobile.ApiError(401, "unauthorized", "Token perangkat tidak dikenal. Sambungkan ulang HP ini.")
         return dev
 
@@ -942,6 +955,8 @@ class Handler(BaseHTTPRequestHandler):
             self._mobile_device(q)
             return self._events(mobile_client=True)
         dev = self._mobile_device()
+        if route == ("GET", "/relay"):
+            return self._json(mobile.relay_info(dev["id"]))
         if route == ("GET", "/home"):
             return self._json(mobile.home())
         if route == ("GET", "/tasks"):
@@ -1051,7 +1066,8 @@ class Network(object):
     """The phone-facing listeners of `deskctl serve --mobile`. `sync()` follows the computer's addresses (another
     Wi-Fi, Tailscale starting) and keeps mobile-server.json and the Bonjour announcement up to date."""
 
-    def __init__(self, srv, tls, fp, finder):
+    def __init__(self, srv, tls, fp, finder, token_file=""):
+        self.token_file = token_file
         self.srv = srv
         self.tls = tls
         self.fp = fp
@@ -1090,7 +1106,7 @@ class Network(object):
                found["tailscale"] if found["tailscale"] in self.listeners else "")
         if now != self.written:
             self.written = now
-            mobile.write_server_info(self.port, now[0], now[1], self.fp)
+            mobile.write_server_info(self.port, now[0], now[1], self.fp, self.token_file)
         if now[0] and self.bonjour is None:
             self.bonjour = lan.bonjour_start(self.port, mobile.mac_name(), self.fp)
         elif not now[0]:
@@ -1161,7 +1177,7 @@ def main(argv=None):
     if a.mobile:
         try:
             tls, fp = lan.ensure_cert()
-            network = Network(srv, tls, fp, finder)
+            network = Network(srv, tls, fp, finder, os.path.abspath(token_path))
             network.sync(sys.stdout)
         except core.DeskError as e:
             sys.stderr.write("deskctl serve: warning: %s; the mobile API is on 127.0.0.1 only\n" % e.message)
