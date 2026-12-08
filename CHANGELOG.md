@@ -11,6 +11,35 @@
   conflict, never overwritten. Config files are backed up before writing (5 per tool).
 - macOS app: cloud menu → **MCP** (enable/disable, add, import, sync, status, open `mcp.json`).
 
+### DeskWidgets Mobile: the Mac side (`deskctl serve --mobile`)
+
+- New `deskctl serve --mobile`: besides `127.0.0.1` the server listens on this Mac's LAN (Wi-Fi) address and, if
+  there is one, its Tailscale address, and serves `/api/mobile/*` for the phone app, as written in
+  `docs/mobile-api.md`. Nothing is installed on the phone besides the app and nothing is opened to the public
+  internet. Other computers only get `/api/mobile/*` and `/api/health`; the web UI and its API stay on localhost.
+- Network listeners are HTTPS only, with a self-signed certificate made once by the system's `openssl`
+  (`mobile-tls.crt` / `mobile-tls.key`, key mode 600). Its SHA-256 is in the QR code (`fp=`) and the pair answer so
+  the app can pin it. The server is announced as `_deskwidgets._tcp` (`dns-sd`) and follows a changed LAN address.
+  `--no-lan` leaves the LAN out, `--host <ip>` listens on one address; public addresses are refused.
+- Relay for when the phone is away from the Wi-Fi: with `relay.appId` (an Agora project of its own, without App
+  Certificate) the Mac app logs in to Agora Signaling and passes requests to `127.0.0.1`, encrypted with AES-256-GCM
+  and one key per phone (given at pairing, removed by `deskctl mobile revoke`). Replays, other paths than
+  `/api/mobile/*`, pairing and the key itself are refused. Needs the SDK (`./fetch-agora-sdk.sh`, then
+  `./build.sh`); without it the build is unchanged. `deskctl mobile status`, and a line in "Sambungkan HP".
+- `POST /api/mobile/pm/send` takes `item`, so a question about a task reaches the PM tab that owns it.
+- Pairing: `deskctl mobile pair` (QR in the terminal + 6-digit code) or the menu bar › "Sambungkan HP…" in the
+  macOS app. A code lasts 5 minutes and works once; 5 wrong codes lock pairing for 5 minutes. Device tokens are
+  stored as SHA-256 only (`mobile-devices.json`); `deskctl mobile devices`, `deskctl mobile revoke <id|name>`.
+- Endpoints: home, tasks (+ change status), PM chat (sent like the Prompt widget, with sent/received/working/replied),
+  actions (PM popups and agent permission prompts), agents (+ read a pane), profile, open a tool, timer, and an
+  event stream. A key is sent into an agent pane only when its permission prompt is on screen at that moment and
+  "Yes" is the highlighted option.
+- Voice: `GET /api/mobile/voice/config` picks `agora` or `device`. With `agora.appId` in config.json and
+  `agora-secrets.json` (mode 600: `appCertificate`, `customerId`, `customerSecret`) the Mac issues a short-lived RTC
+  token (AccessToken2, stdlib) and starts an Agora Real-Time STT agent over REST; usage is logged per month in
+  `voice-usage.json`. Not configured, low quota (`agora.freeMinutes` 300, `agora.switchAtRemaining` 30) or an Agora
+  error → `device` (the phone's own speech recognition). `deskctl mobile voice` shows the current mode.
+
 ### A question about a task goes to the tab that works on it
 
 - Fix: a prompt about a task (`[Widget Audit #id] …`) ignored who was working on it and went to the active / picked

@@ -695,6 +695,42 @@ python3 -m unittest discover -s tests       # tests for deskctl and the server
 Releases are built by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) when a
 `v*` tag is pushed; the files land in a draft release.
 
+## Phone app (DeskWidgets Mobile)
+
+`deskctl serve --mobile` also serves the phone app on the same Wi-Fi (and over
+[Tailscale](https://tailscale.com) if you already use it), never the public internet: besides `127.0.0.1` it listens
+on this Mac's LAN address and answers `/api/mobile/*` over HTTPS with a certificate the app pins. The phone needs
+only the app. The contract is in [`docs/mobile-api.md`](docs/mobile-api.md).
+
+```bash
+deskctl serve --mobile            # prints DESKWIDGETS_MOBILE https://192.168.x.y:47823  (--no-lan, --host <ip>)
+deskctl mobile pair               # QR + 6-digit code (5 minutes, single use); also menu bar › "Sambungkan HP…"
+deskctl mobile status             # server, phones, relay
+deskctl mobile devices            # paired phones;  deskctl mobile revoke <id|name>
+deskctl mobile voice              # voice mode now (agora / device) and this month's minutes
+```
+
+**Away from home (optional relay).** The Mac app can pass the phone's requests through Agora Signaling, end-to-end
+encrypted (AES-256-GCM, one key per phone), without opening any port:
+
+1. In [Agora Console](https://console.agora.io): *Create project*, a **new one only for the relay**, and choose the
+   authentication mechanism **App ID** (testing mode, *not* "App ID + Token"), so it has no App Certificate. Copy its
+   App ID. Leave Signaling enabled.
+2. `deskctl config set relay.appId <App ID>`
+3. `./fetch-agora-sdk.sh && ./build.sh --install` (downloads Agora's Signaling SDK; it is not part of this repository
+   and is used under Agora's Terms of Service). Without it the app works as before, minus the relay.
+4. Keep the app and `deskctl serve --mobile` running; open the phone app once on the same Wi-Fi so it learns the
+   relay settings. Check with `deskctl mobile status`.
+
+Anyone who learns that App ID could use up the project's free quota (the messages stay unreadable to them), so keep
+it to yourself and use a project that has nothing else in it.
+
+Voice works without any setup (the phone's own speech recognition). For Agora Real-Time STT set
+`deskctl config set agora.appId <app id>` and put `{"appCertificate": "…", "customerId": "…", "customerSecret": "…"}`
+in `agora-secrets.json` in the data folder with `chmod 600`. Real-Time STT is billed per minute by Agora and only 300
+minutes are free, so the defaults are `agora.freeMinutes` 300 and `agora.switchAtRemaining` 30: with less than 30
+minutes left the phone goes back to its own speech recognition.
+
 ## Troubleshooting / FAQ
 
 **The desktop app says "Python not found".** Install Python 3.9+ and make sure `python3` (macOS/Linux) or `py` /

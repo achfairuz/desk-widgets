@@ -29,6 +29,8 @@ import Foundation
 // - mcp      : submenu MCP + form Tambah MCP (arg: file PNG jendela); lihat MCPHubSelfTest.swift
 // - island   : aturan Dynamic Island (kejadian yang melebarkan, kembali kompak, isi per profil, posisi/lebar
 //              dengan dan tanpa notch, config default nyala); lihat IslandSelfTest.swift
+// - mobilepair : "Sambungkan HP" (kode 6 digit, file 600, isi QR sesuai docs/mobile-api.md); pakai DESKWIDGETS_HOME sementara
+// - relay    : relay HP (amplop AES-GCM, anti-ulangan, potongan, batasan path) dengan transport loopback
 enum SelfTest {
     static func runIfRequested() {
         let args = Array(CommandLine.arguments.dropFirst())
@@ -202,6 +204,10 @@ enum SelfTest {
             return ProfileToolsSelfTest.tools()
         case "resize":
             return ProfileToolsSelfTest.resize()
+        case "mobilepair":
+            return MobilePair.selfTest()
+        case "relay":
+            return RelaySelfTest.run()
         case "island-live":
             return IslandSelfTest.live(arg)
         default:

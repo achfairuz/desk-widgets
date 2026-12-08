@@ -166,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         setupStatusItem()
         enableLoginItemOnFirstRun()
         handleSIGTERM()
+        RelayService.shared.start()      // diam kalau relay.appId kosong (RelayService.swift)
 
         if let i = args.firstIndex(of: "--debug-timer"), i + 1 < args.count, let secs = Double(args[i + 1]) {
             timer.set(seconds: secs)
@@ -197,6 +198,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     func applicationWillTerminate(_ notification: Notification) {
         notes.flush()
         emulator?.shutdown()
+        RelayService.shared.stop()
     }
 
     /// SIGTERM (mis. `pkill` dari build.sh) → keluar normal supaya proses adb anak ikut dihentikan.
@@ -531,6 +533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         themeItem.submenu = sub
         m.addItem(themeItem)
+        m.addItem(item("Sambungkan HP…", #selector(showMobilePair)))
         let login = item("Buka saat login", #selector(toggleLogin))
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         m.addItem(login)
@@ -544,6 +547,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         i.target = self
         return i
     }
+
+    /// QR + kode 6 digit untuk app DeskWidgets Mobile (MobilePair.swift).
+    @objc private func showMobilePair() { MobilePairWindow.show() }
 
     @objc private func quit() { NSApp.terminate(nil) }   // notes.flush() + emulator?.shutdown() di applicationWillTerminate
 
