@@ -1,4 +1,5 @@
 import SwiftUI
+import Combine
 
 /// Satu baris tugas di audit.json. Semua field opsional supaya file yang tidak lengkap tetap terbaca.
 struct AuditItem: Identifiable, Equatable {
@@ -203,10 +204,21 @@ enum RevisiColor {
     static let comic = Color(hex: 0xFF8A3D)
 }
 
-/// Membaca AppPaths.support/audit.json dan memuat ulang otomatis saat file berubah (cek tanggal ubah tiap 2 dtk).
+/// Membaca daftar tugas profil aktif dan memuat ulang otomatis saat file berubah (cek tanggal ubah tiap 2 dtk).
+/// Developer = audit.json (audit PM, ditulis `deskctl audit`); profil lain punya file sendiri dengan format sama:
+/// tasks-marketing.json, tasks-design.json (`deskctl task …`, mulai kosong). Ganti profil → file ikut berganti.
 @MainActor
 final class AuditStore: ObservableObject {
     static let fileURL = AppPaths.support.appendingPathComponent("audit.json")
+
+    /// Nama file tugas per profil (sama dengan deskwidgets/core.py `tasks_file`).
+    nonisolated static func fileName(_ profile: ProfileKind) -> String {
+        profile.isDeveloper ? "audit.json" : "tasks-\(profile.rawValue).json"
+    }
+
+    nonisolated static func fileURL(for profile: ProfileKind, in dir: URL = AppPaths.support) -> URL {
+        dir.appendingPathComponent(fileName(profile))
+    }
 
     @Published var title = "Audit UI"
     @Published var updatedAt: Date?
@@ -220,11 +232,18 @@ final class AuditStore: ObservableObject {
     private var lastMod: Date?
     private var poller: Timer?
     private var ticks = 0
-    /// File yang dibaca; selain audit.json hanya untuk uji (--debug), tanpa menulis audit-seen.json.
-    let url: URL
+    /// File yang dibaca: file profil aktif (fileURL(for:)), atau file tetap dari init (uji / --debug). audit-seen.json
+    /// hanya ditulis untuk audit.json.
+    private(set) var url: URL
+    private var profileSub: AnyCancellable?
 
     init(fileURL: URL? = nil) {
-        url = fileURL ?? Self.fileURL
+        url = fileURL ?? Self.fileURL(for: ProfileState.shared.kind)
+        if fileURL == nil {
+            profileSub = ProfileState.shared.$kind.removeDuplicates().dropFirst().receive(on: DispatchQueue.main).sink { [weak self] p in
+                MainActor.assumeIsolated { self?.switchTo(Self.fileURL(for: p)) }
+            }
+        }
         reloadIfChanged(force: true)
         poller = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in
@@ -234,6 +253,15 @@ final class AuditStore: ObservableObject {
                 if self.ticks % 15 == 0 { self.now = Date() } // waktu berjalan diperbarui tiap 30 dtk
             }
         }
+    }
+
+    /// Baca file lain (profil berganti): data file lama tidak terbawa.
+    func switchTo(_ u: URL) {
+        guard u != url else { return }
+        url = u
+        lastMod = nil
+        items = []; title = "Audit UI"; updatedAt = nil; error = nil; fileMissing = true; selectedId = nil
+        reloadIfChanged(force: true)
     }
 
     var doneCount: Int { items.filter(\.isDone).count }
@@ -250,7 +278,7 @@ final class AuditStore: ObservableObject {
         }
         fileMissing = false
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
-            error = "audit.json tidak valid"   // pertahankan data terakhir yang valid
+            error = "\(url.lastPathComponent) tidak valid"   // pertahankan data terakhir yang valid
             return
         }
         error = nil
@@ -524,7 +552,7 @@ struct AuditWidget: View {
         let frac = Double(dayDone) / Double(total)
         let done = Text(doneLabel)
             .font(Theme.font(12, .bold)).foregroundStyle(p.ink).lineLimit(1).fixedSize()
-            .help(store.updatedAt.map { "audit.json diperbarui \(AuditStore.timeFmt.string(from: $0))" } ?? "")
+            .help(store.updatedAt.map { "\(store.url.lastPathComponent) diperbarui \(AuditStore.timeFmt.string(from: $0))" } ?? "")
         return VStack(alignment: .leading, spacing: 4) {
             // Lebar: navigasi tanggal | ringkasan di satu baris; sempit: ringkasan turun ke baris berikutnya.
             ViewThatFits(in: .horizontal) {

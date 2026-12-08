@@ -674,6 +674,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(dict(res.as_dict(), ok=True))
         if route == ("GET", "/prompt/history"):
             return self._json({"history": history_view()})
+        if route == ("GET", "/route"):
+            return self._route_preview()
         if route == ("POST", "/prompt"):
             return self._prompt(self._json_body())
         if route == ("POST", "/prompt/images"):
@@ -753,6 +755,14 @@ class Handler(BaseHTTPRequestHandler):
             r = core.audit_set(iid, field, str(b.get("value") if b.get("value") is not None else ""))
         return self._json(dict(r.as_dict(), ok=True))
 
+    def _route_preview(self):
+        """Where a prompt about ?item= would go right now ("→ <tab>" next to the send button)."""
+        q = parse_qs(urlsplit(self.path).query)
+        item = (q.get("item") or [""])[0].lstrip("#")
+        if item and not ITEM_RE.match(item):
+            raise HTTPError(400, "invalid item")
+        return self._json(backends.routed(item=item)[1])
+
     def _prompt(self, b):
         text = b.get("text") if isinstance(b.get("text"), str) else ""
         item = str(b.get("item") or "").lstrip("#") or None
@@ -774,12 +784,13 @@ class Handler(BaseHTTPRequestHandler):
         parent = b.get("parent") if isinstance(b.get("parent"), str) and re.fullmatch(r"[0-9A-Fa-f-]{36}", b.get("parent")) else None
         pick = b.get("pane") if isinstance(b.get("pane"), str) and PANE_RE.match(b.get("pane")) else None
         c = core.load_config()
-        # A reply in a conversation goes back to the pane of its first prompt; otherwise the active PM session.
+        # A prompt about a task goes to the pane that owns it; else a reply in a conversation goes back to the pane
+        # of its first prompt; else the active PM session.
         origin = None
         if parent:
             root = next((e for e in core.history_read() if e.get("id") == parent), None)
             origin = core.hook_origin(root)
-        be, r = backends.routed(c, origin=origin, pick=pick)
+        be, r = backends.routed(c, origin=origin, pick=pick, item=item)
         msg = core.prompt_message(item, text, paths, core.eff(c)["prefix"])
         err = be.send(msg)
         status = "gagal" if err else ("dry-run" if backends.dry_run() else "terkirim")

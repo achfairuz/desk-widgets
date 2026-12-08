@@ -252,6 +252,34 @@ enum SelfTest {
         r = PMRouter.resolve(c, origin: PaneOrigin(pane: "%3", backend: .tmux), pick: nil, sessions: [], alive: alive)
         expect(r.backend.kind == .tmux && r.backend.target == "%3", "pane asal tmux -> backend tmux")
 
+        // Pemilik tugas: teks yang membawa #id kembali ke pane yang terakhir mengerjakan tugas itu.
+        let bug = PaneOrigin(pane: "w1:p32", tab: "bug")
+        var pinned = c
+        pinned.follow = .fixed
+        pinned.target = "w1:p34"
+        var empty: Set<String> = []
+        let claude: (BackendKind, String) -> Bool? = { _, p in !empty.contains(p) && !dead.contains(p) }
+        r = PMRouter.resolve(pinned, origin: nil, pick: "w1:p40", sessions: [widget, audit], owner: bug, claude: claude, alive: alive)
+        expect(r.source == .owner && r.backend.target == "w1:p32" && r.shortLabel == "→ bug" && r.isSession,
+               "tugas milik bug -> bug, mengalahkan follow fixed dan sesi yang dipilih")
+        r = PMRouter.resolve(c, origin: o, pick: nil, sessions: [widget, audit], owner: bug, claude: claude, alive: alive)
+        expect(r.source == .owner && r.backend.target == "w1:p32", "balasan popup tentang tugas -> pemilik, bukan pane asal")
+        empty = ["w1:p32"]
+        r = PMRouter.resolve(pinned, origin: nil, pick: nil, sessions: [widget, audit], owner: bug, claude: claude, alive: alive)
+        expect(r.source == .fixed && r.backend.target == "w1:p34" && (r.note ?? "").contains("bug"),
+               "pemilik tanpa sesi Claude -> aturan biasa + catatan")
+        r = PMRouter.resolve(c, origin: o, pick: nil, sessions: [widget, audit], owner: bug, claude: claude, alive: alive)
+        expect(r.source == .origin && r.backend.target == "w1:p40" && (r.note ?? "").contains("bug"), "pemilik mati -> pane asal balasan")
+        r = PMRouter.resolve(c, origin: bug, pick: nil, sessions: [widget, audit], owner: bug, claude: claude, alive: alive)
+        expect(r.source == .active && r.backend.target == "w1:p34", "pane asal = pemilik mati -> sesi aktif")
+        empty = []
+        r = PMRouter.resolve(pinned, origin: nil, pick: nil, sessions: [widget], owner: nil, claude: claude, alive: alive)
+        expect(r.source == .fixed && r.backend.target == "w1:p34", "tanpa tugas -> aturan sekarang")
+
+        // Pemilik dibaca dari file tugas: "owner", kalau tidak ada entri history terbaru yang membawa pane.
+        let owners = TaskOwners.parse(Data(#"{"items":[{"id":"73","owner":{"pane":"w1:p32","paneBackend":"herdr","tab":"bug"},"history":[{"pane":"w1:p35","tab":"audit"}]},{"id":74,"history":[{"pane":"w1:p35","tab":"audit"},{"pane":"w1:p2","tab":"mobile"},{"kind":"x"}]},{"id":"75"}]}"#.utf8))
+        expect(owners["73"] == bug && owners["74"]?.pane == "w1:p2" && owners["75"] == nil, "pemilik dari owner / history")
+
         // Pane asal dari record JSON
         expect(PaneOrigin(["pane": "w1:p34", "tab": "widget"]) == PaneOrigin(pane: "w1:p34", backend: .herdr, tab: "widget"), "PaneOrigin dari event")
         expect(PaneOrigin(["title": "x"]) == nil, "tanpa pane -> nil")
@@ -262,16 +290,50 @@ enum SelfTest {
         let now = Date()
         let at = ISO8601DateFormatter().string(from: now)
         let evA: [String: Any] = ["id": "a", "at": at, "type": "permission_prompt", "message": "Claude needs your permission", "pane": "w1:p34", "tab": "widget"]
-        let evB: [String: Any] = ["id": "b", "at": at, "type": "idle_prompt", "message": "Claude is waiting for your input", "pane": "w1:p40", "tab": "audit"]
-        var h = PMDialogWatcher.pickHook([evA, evB], mode: "auto", canRead: false, canSendKeys: true, watchedPane: nil, now: now)
+        let evB: [String: Any] = ["id": "b", "at": at, "type": "permission_prompt", "message": "Claude needs your permission to use Edit", "pane": "w1:p40", "tab": "audit"]
+        let anyPM = PMRules()          // tanpa pm.cwd: aturan config pengguna tidak ikut menentukan hasil uji
+        var h = PMDialogWatcher.pickHook([evA, evB], mode: "auto", canRead: false, canSendKeys: true, watchedPane: nil, now: now, rules: anyPM)
         expect(h.dialog?.hookID == "b" && h.dialog?.origin?.pane == "w1:p40" && h.others == 1, "dua sesi -> popup terbaru + 1 menunggu, tidak dicampur")
-        h = PMDialogWatcher.pickHook([evA, evB], mode: "auto", canRead: true, canSendKeys: true, watchedPane: "w1:p40", now: now)
+        h = PMDialogWatcher.pickHook([evA, evB], mode: "auto", canRead: true, canSendKeys: true, watchedPane: "w1:p40", now: now, rules: anyPM)
         expect(h.dialog?.hookID == "a" && h.others == 0, "layar sesi aktif dibaca -> hook hanya untuk pane lain")
-        h = PMDialogWatcher.pickHook([["id": "c", "at": at, "type": "idle_prompt", "message": "x"]], mode: "auto", canRead: true,
-                                     canSendKeys: true, watchedPane: "w1:p40", now: now)
+        h = PMDialogWatcher.pickHook([["id": "c", "at": at, "type": "permission_prompt", "message": "x"]], mode: "auto", canRead: true,
+                                     canSendKeys: true, watchedPane: "w1:p40", now: now, rules: anyPM)
         expect(h.dialog == nil, "event lama tanpa pane + layar dibaca -> tidak dobel")
-        h = PMDialogWatcher.pickHook([evA], mode: "off", canRead: false, canSendKeys: true, watchedPane: nil, now: now)
+        h = PMDialogWatcher.pickHook([evA], mode: "off", canRead: false, canSendKeys: true, watchedPane: nil, now: now, rules: anyPM)
         expect(h.dialog == nil, "hookPopups off -> tidak ada popup")
+
+        // Hanya izin yang jadi popup: idle_prompt / notifikasi lain tidak (juga event lama yang masih di file).
+        let idle: [String: Any] = ["id": "i", "at": at, "type": "idle_prompt", "message": "Claude is waiting for your input", "pane": "w1:p41"]
+        h = PMDialogWatcher.pickHook([evA, idle], mode: "always", canRead: false, canSendKeys: true, watchedPane: nil, now: now, rules: anyPM)
+        expect(h.dialog?.hookID == "a" && h.others == 0, "idle_prompt -> tanpa popup, izin tetap tampil")
+        expect(PMDialogWatcher.dialog(fromHook: idle, canSendKeys: true, now: now) == nil
+               && PMDialogWatcher.dialog(fromHook: ["id": "e", "at": at, "type": "elicitation_dialog", "message": "permission?"], canSendKeys: true, now: now) == nil
+               && PMDialogWatcher.dialog(fromHook: ["id": "l", "at": at, "message": "Claude needs your permission"], canSendKeys: true, now: now)?.kind == .permission,
+               "hanya permission_prompt (event lama tanpa type: kata permission)")
+
+        // Aturan sesi PM: cwd persis pm.cwd + workspace pm.workspaces (default ["pm"]).
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("dw-pmrules-\(UUID().uuidString)")
+        let wt = home.appendingPathComponent("tickethub/worktree/app/fix")
+        try? FileManager.default.createDirectory(at: wt, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let rules = PMRules(pm: ["cwd": home.path])           // string, bukan daftar
+        expect(rules.workspaces == ["pm"], "pm.workspaces default [\"pm\"]")
+        expect(rules.accepts(["cwd": home.path + "/", "workspace": "pm"]), "cwd sama persis (garis miring akhir diabaikan) -> sesi PM")
+        expect(rules.accepts(["cwd": wt.path, "workspace": "pm"]), "workspace pm -> sesi PM walau sedang cd ke worktree")
+        expect(!rules.accepts(["cwd": wt.path]), "workspace tak diketahui + cwd di bawah pm.cwd -> bukan sesi PM")
+        expect(!rules.accepts(["cwd": home.path, "workspace": "stack"]), "workspace stack -> bukan sesi PM walau cwd sama")
+        expect(!rules.accepts(["cwd": wt.path, "workspace": "stack", "role": "pm"]), "role pm tidak membuka workspace lain")
+        expect(rules.accepts(["cwd": wt.path, "workspace": "pm", "role": "pm"]), "role pm (DESKWIDGETS_ROLE) -> sesi PM")
+        expect(!rules.accepts([:]), "tanpa workspace dan cwd saat pm.cwd diatur -> dibuang")
+        expect(PMRules(pm: ["cwd": [home.path], "workspaces": [String]()]).accepts(["cwd": home.path, "workspace": "bot"]),
+               "pm.workspaces [] -> semua workspace")
+        expect(PMRules(pm: ["cwd": [home.path], "workspaces": ["Stack"]]).accepts(["cwd": home.path, "workspace": "stack"]),
+               "nama workspace tanpa beda huruf besar-kecil")
+        let agentEv: [String: Any] = ["id": "g", "at": at, "type": "permission_prompt", "message": "Claude needs your permission", "pane": "wA:p1",
+                                      "cwd": wt.path, "workspace": "stack"]
+        h = PMDialogWatcher.pickHook([evA.merging(["cwd": home.path, "workspace": "pm"]) { $1 }, agentEv], mode: "always", canRead: false,
+                                     canSendKeys: true, watchedPane: nil, now: now, rules: rules)
+        expect(h.dialog?.hookID == "a" && h.others == 0, "event hook dari pane agent (workspace stack) -> tidak jadi popup")
         let dA = PMDialogWatcher.dialog(fromHook: evA, canSendKeys: false, now: now)
         expect(dA?.answerable == true, "pane asal diketahui -> izin bisa dijawab dari popup walau backend config tidak bisa kirim tombol")
         expect(dA?.signature != PMDialogWatcher.dialog(fromHook: evB, canSendKeys: true, now: now)?.signature, "signature beda per pane")
@@ -282,8 +344,16 @@ enum SelfTest {
         defer { try? FileManager.default.removeItem(at: tmp) }
         let sf = tmp.appendingPathComponent("pm-sessions.json")
         try? Data(#"{"sessions":[{"pane":"w1:p34","backend":"herdr","tab":"widget","at":"2026-12-05T16:00:00+07:00"},{"pane":"x","backend":"terminal"}]}"#.utf8).write(to: sf)
-        let ss = PMRouter.readSessions(sf)
+        let ss = PMRouter.readSessions(sf, rules: anyPM)
         expect(ss.count == 1 && ss[0].label == "widget", "pm-sessions.json dibaca (backend tak dikenal dibuang)")
+        let mixed: [String: Any] = ["sessions": [
+            ["pane": "wA:p1", "backend": "herdr", "tab": "prog-1", "cwd": wt.path, "workspace": "stack"],
+            ["pane": "wA:p4", "backend": "herdr", "tab": "github", "cwd": home.path, "workspace": "stack"],
+            ["pane": "w1:p2", "backend": "herdr", "tab": "audit", "cwd": wt.path],
+            ["pane": "w1:p1", "backend": "herdr", "tab": "pm-utama", "cwd": home.path, "workspace": "pm"],
+        ]]
+        try? JSONSerialization.data(withJSONObject: mixed).write(to: sf)
+        expect(PMRouter.readSessions(sf, rules: rules).map(\.pane) == ["w1:p1"], "pm-sessions.json: sesi agent / workspace lain / subfolder dibuang saat dibaca")
         let hf = tmp.appendingPathComponent("pm-hook-event.json")
         var top = evB
         top["events"] = [evA, evB]
