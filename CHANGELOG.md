@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Mobile: PM sessions for the phone
+
+- `GET /api/mobile/pm/sessions`: the PM sessions (tab name, `working` / `blocked` / `idle`, which one gets the next
+  message), so the app can show one chat per session.
+- `GET /api/mobile/pm/messages?pane=` returns one session's messages.
+- `pmQuestion` actions (home and the event stream) carry the `pane` that asked.
+
 ### Ngobrol: a spoken conversation with the PM from the phone
 
 - `POST /api/mobile/voice/call` (+ `heartbeat`, `interrupt`, `end`): the phone and the Mac app join one Agora RTC

@@ -382,7 +382,7 @@ def relay_status(c=None):
 
 RUNNER = None               # tests: a fake `backends.run`
 _agents_lock = threading.Lock()
-_agents_cache = {"ts": 0.0, "items": []}
+_agents_cache = {"ts": 0.0, "items": [], "panes": None}    # panes: every pane id herdr listed, None = unknown
 _since = {}                 # pane → (status, since timestamp)
 STATUSES = ("working", "blocked", "done", "idle")
 
@@ -402,7 +402,7 @@ def agents_list(c=None, max_age=3.0):
         if now - _agents_cache["ts"] < max_age:
             return [dict(a) for a in _agents_cache["items"]]
         src = _source(c)
-        items = []
+        items, pane_ids = [], None
         if src is not None:
             try:
                 panes = src._json(["pane", "list"]).get("panes") or []
@@ -418,6 +418,7 @@ def agents_list(c=None, max_age=3.0):
                             into[x[idk]] = x.get("name") or x.get("label")
                 except core.DeskError:
                     pass
+            pane_ids = set(p["pane_id"] for p in panes if isinstance(p, dict) and p.get("pane_id"))
             used = set()
             for p in panes:
                 if not isinstance(p, dict) or not p.get("pane_id") or not p.get("agent"):
@@ -437,13 +438,13 @@ def agents_list(c=None, max_age=3.0):
                               "minutes": int((now - prev[1]) // 60)})
             for pid in [k for k in _since if k not in set(i["pane"] for i in items)]:
                 _since.pop(pid, None)
-        _agents_cache.update({"ts": now, "items": items})
+        _agents_cache.update({"ts": now, "items": items, "panes": pane_ids})
         return [dict(a) for a in items]
 
 
 def reset_cache():
     with _agents_lock:
-        _agents_cache.update({"ts": 0.0, "items": []})
+        _agents_cache.update({"ts": 0.0, "items": [], "panes": None})
         _since.clear()
 
 
@@ -479,7 +480,7 @@ def _dialog_action(d):
     if d["canCancel"]:
         opts.append({"id": "cancel", "label": "Batalkan", "description": "Esc di terminal PM"})
     return {"id": "dlg-" + d["id"], "kind": "pmQuestion", "source": d.get("tab") or d.get("pane") or "PM",
-            "at": d.get("at"), "title": d.get("question") or "PM menunggu jawaban",
+            "pane": d.get("pane") or "", "at": d.get("at"), "title": d.get("question") or "PM menunggu jawaban",
             "subtitle": ("Izin · " if d["kind"] == "permission" else "") + (d.get("title") or ""),
             "options": opts, "canReply": bool(d["canReply"])}
 
@@ -584,6 +585,30 @@ def pm_target(c=None):
     return {"pane": r.get("target") or "", "label": r.get("tab") or r.get("target") or ""}
 
 
+def _pm_panes(c):
+    """(PM sessions whose pane still exists newest first, the pane that gets a message without `target` now). A herdr
+    pane counts as gone only when herdr's pane list could be read; tmux panes are never probed."""
+    agents_list(c)
+    ids = _agents_cache["panes"]
+
+    def alive(backend, pane):
+        return False if backend == "herdr" and ids is not None and pane not in ids else None
+    live = [s for s in core.sessions_read(c) if alive(s["backend"], s["pane"]) is not False]
+    return live, core.route(c, alive=alive).get("target") or ""
+
+
+def pm_sessions(c=None):
+    """GET /api/mobile/pm/sessions: the PM sessions (pm-sessions.json, PM rules applied), newest first, with the
+    state of the agent in each pane."""
+    c = c if c is not None else core.load_config()
+    live, active = _pm_panes(c)
+    by_pane = {a["pane"]: a["status"] for a in agents_list(c)}
+    return {"items": [{"pane": s["pane"], "label": core.session_label(s), "tab": s.get("tab") or "",
+                       "workspace": s.get("workspace") or "",
+                       "status": by_pane[s["pane"]] if by_pane.get(s["pane"]) in ("working", "blocked") else "idle",
+                       "active": s["pane"] == active, "lastAt": s.get("at")} for s in live]}
+
+
 def pm_send(text, via="text", target=None, device=None, c=None, item=None):
     """POST /api/mobile/pm/send: forwarded exactly like the Prompt widget (same routing and history). With `item`
     (a task id of the active profile) the message goes to the PM tab that owns that task. A `via: "voice"` message of a
@@ -633,10 +658,12 @@ def _ts(s):
     return dt.timestamp() if dt else 0.0
 
 
-def pm_messages(after=None, c=None):
+def pm_messages(after=None, c=None, pane=None):
     """GET /api/mobile/pm/messages: what the phone sent ("me") and what the PM told the user ("pm": deskctl
-    notify / reply), oldest first."""
+    notify / reply), oldest first. `pane`: only that PM session's messages (those without a pane belong to the
+    active session), and `pmWorking` is about that pane."""
     c = c if c is not None else core.load_config()
+    only = pane or ""
     target = pm_target(c)
     by_pane = {a["pane"]: a["status"] for a in agents_list(c)}
     pm = []
@@ -673,7 +700,10 @@ def pm_messages(after=None, c=None):
         i = next((n for n, m in enumerate(items) if m["id"] == after), None)
         if i is not None:
             items = items[i + 1:]
-    return {"items": items, "pmWorking": by_pane.get(target["pane"]) == "working"}
+    if only:
+        want = (only, "") if only == _pm_panes(c)[1] else (only,)
+        items = [m for m in items if m["pane"] in want]
+    return {"items": items, "pmWorking": by_pane.get(only or target["pane"]) == "working"}
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -961,8 +991,11 @@ def translate(event, data):
         if topics & HOME_TOPICS:
             out.append(("home", {"topics": sorted(topics & HOME_TOPICS)}))
     elif event == "pmdialog" and data.get("open"):
-        out.append(("action", {"id": "dlg-%s" % data.get("id"), "kind": "pmQuestion",
-                               "title": str(data.get("message") or "PM menunggu jawaban")[:200]}))
+        a = {"id": "dlg-%s" % data.get("id"), "kind": "pmQuestion",
+             "title": str(data.get("message") or "PM menunggu jawaban")[:200]}
+        if data.get("pane"):
+            a["pane"] = data["pane"]
+        out.append(("action", a))
     elif event == "pmdialog":
         out.append(("home", {"topics": ["dialog"]}))
     return out
