@@ -539,9 +539,12 @@ class ProfileTasksTest(DataDirTest):
         rc, out, err = self.run_cli("task", "start", "1")
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.items("tasks-design.json"), [("1", "Banner", "berjalan")])
-        q = os.path.join(self.home, "calendar-queue")
-        keys = [json.load(open(os.path.join(q, f), encoding="utf-8")).get("key") for f in os.listdir(q)]
-        self.assertEqual(keys, ["design-audit-1"])                    # never the developer's audit-1 event
+        # schedule.json is written on every OS; never the developer's audit-1 event.
+        self.assertEqual([e["key"] for e in self.read_json("schedule.json")["events"]], ["design-audit-1"])
+        if core.platform_name() == "darwin":                         # macOS also queues it for the app
+            q = os.path.join(self.home, "calendar-queue")
+            queued = [self.read_json(os.path.join(q, f)).get("key") for f in os.listdir(q)]
+            self.assertEqual(queued, ["design-audit-1"])
         # deskctl audit (the PM) still works on audit.json whatever the active profile is.
         rc, out, err = self.run_cli("audit", "list")
         self.assertIn("Write the guide", out)
