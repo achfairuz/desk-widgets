@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+### DeskWidgets Mobile: the Mac side (`deskctl serve --mobile`)
+
+- New `deskctl serve --mobile`: besides `127.0.0.1` the server listens on this Mac's Tailscale address (found with
+  `tailscale ip -4`, or `--host <ip>`) and serves `/api/mobile/*` for the phone app, as written in
+  `docs/mobile-api.md`. Nothing is opened to the public internet. Other computers only get `/api/mobile/*` and
+  `/api/health`; the web UI and its API stay on localhost.
+- Pairing: `deskctl mobile pair` (QR in the terminal + 6-digit code) or the menu bar › "Sambungkan HP…" in the
+  macOS app. A code lasts 5 minutes and works once; 5 wrong codes lock pairing for 5 minutes. Device tokens are
+  stored as SHA-256 only (`mobile-devices.json`); `deskctl mobile devices`, `deskctl mobile revoke <id|name>`.
+- Endpoints: home, tasks (+ change status), PM chat (sent like the Prompt widget, with sent/received/working/replied),
+  actions (PM popups and agent permission prompts), agents (+ read a pane), profile, open a tool, timer, and an
+  event stream. A key is sent into an agent pane only when its permission prompt is on screen at that moment and
+  "Yes" is the highlighted option.
+- Voice: `GET /api/mobile/voice/config` picks `agora` or `device`. With `agora.appId` in config.json and
+  `agora-secrets.json` (mode 600: `appCertificate`, `customerId`, `customerSecret`) the Mac issues a short-lived RTC
+  token (AccessToken2, stdlib) and starts an Agora Real-Time STT agent over REST; usage is logged per month in
+  `voice-usage.json`. Not configured, low quota (`agora.freeMinutes` 300, `agora.switchAtRemaining` 30) or an Agora
+  error → `device` (the phone's own speech recognition). `deskctl mobile voice` shows the current mode.
+
 ### Replies go back to the PM session that asked
 
 - Fix: with several PM sessions (Claude Code in different herdr/tmux panes), every reply from the widgets went to the

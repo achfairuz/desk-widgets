@@ -644,6 +644,25 @@ python3 -m unittest discover -s tests       # tests for deskctl and the server
 Releases are built by GitHub Actions ([`.github/workflows/release.yml`](.github/workflows/release.yml)) when a
 `v*` tag is pushed; the files land in a draft release.
 
+## Phone app (DeskWidgets Mobile)
+
+`deskctl serve --mobile` also serves the phone app over [Tailscale](https://tailscale.com) (never the public
+internet): besides `127.0.0.1` it listens on this Mac's Tailscale address and answers `/api/mobile/*`. The contract
+is in [`docs/mobile-api.md`](docs/mobile-api.md).
+
+```bash
+deskctl serve --mobile            # prints DESKWIDGETS_MOBILE http://100.x.y.z:47823
+deskctl mobile pair               # QR + 6-digit code (5 minutes, single use); also menu bar › "Sambungkan HP…"
+deskctl mobile devices            # paired phones;  deskctl mobile revoke <id|name>
+deskctl mobile voice              # voice mode now (agora / device) and this month's minutes
+```
+
+Voice works without any setup (the phone's own speech recognition). For Agora Real-Time STT set
+`deskctl config set agora.appId <app id>` and put `{"appCertificate": "…", "customerId": "…", "customerSecret": "…"}`
+in `agora-secrets.json` in the data folder with `chmod 600`. Real-Time STT is billed per minute by Agora and only 300
+minutes are free, so the defaults are `agora.freeMinutes` 300 and `agora.switchAtRemaining` 30: with less than 30
+minutes left the phone goes back to its own speech recognition.
+
 ## Troubleshooting / FAQ
 
 **The desktop app says "Python not found".** Install Python 3.9+ and make sure `python3` (macOS/Linux) or `py` /

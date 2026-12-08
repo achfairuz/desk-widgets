@@ -79,7 +79,7 @@ class DecideTest(VoiceBase, DataDirTest):
         d = va.decide()
         self.assertEqual((d["mode"], d["agoraAvailable"], d["reason"]), ("device", False, "notConfigured"))
         self.assertEqual((d["usage"]["usedMinutes"], d["usage"]["freeMinutes"], d["usage"]["switchAtRemaining"]),
-                         (0.0, 10000, 500))
+                         (0.0, 300, 30))
         self.assertRegex(d["usage"]["resetAt"], r"^\d{4}-\d{2}-01T00:00:00")
         self.assertEqual(va.start_session("dev1")["mode"], "device")
         self.assertFalse(os.path.exists(os.path.join(self.home, "agora-secrets.json")))

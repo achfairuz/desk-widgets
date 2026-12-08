@@ -4,8 +4,8 @@ The phone joins an Agora RTC channel and publishes its microphone; Agora's Real-
 and sends the transcript back to the phone as RTC data-stream messages. The Mac is never reachable from the internet:
 it only makes outgoing HTTPS calls to api.agora.io and hands the phone a short-lived RTC token.
 
-    config.json            agora.appId, agora.enabled (default true), agora.freeMinutes (10000),
-                           agora.switchAtRemaining (500), agora.language ("id-ID"), agora.sttProtocol ("protobuf"|"json")
+    config.json            agora.appId, agora.enabled (default true), agora.freeMinutes (300),
+                           agora.switchAtRemaining (30), agora.language ("id-ID"), agora.sttProtocol ("protobuf"|"json")
     agora-secrets.json     {"appCertificate", "customerId", "customerSecret"}   (mode 600, never sent to the phone)
     voice-usage.json       {"months": {"2026-12": {"seconds", "sessions"}}, "open": {id: {...}}, "lastError": {...}}
 
@@ -30,8 +30,8 @@ import zlib
 
 from . import backends, core
 
-DEFAULT_FREE_MINUTES = 10000
-DEFAULT_SWITCH_AT = 500
+DEFAULT_FREE_MINUTES = 300     # Real-Time STT: only 300 minutes are free (RTC audio has its own quota)
+DEFAULT_SWITCH_AT = 30
 DEFAULT_LANGUAGE = "id-ID"
 TOKEN_TTL = 600            # seconds: one voice session is short (push to talk)
 SESSION_MAX_SEC = 600      # a session that is never ended is closed and counted with at most this much
