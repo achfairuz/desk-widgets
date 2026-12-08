@@ -462,7 +462,7 @@ def routed(c=None, origin=None, pick=None, item=None, profile=None):
     return for_route(r, c), r
 
 
-def send_prompt(c, text, item=None, images=(), parent=None, pick=None, profile=None):
+def send_prompt(c, text, item=None, images=(), parent=None, pick=None, profile=None, tag=""):
     """Send a prompt to a PM session the way the Prompt widget does (routing, prefix, prompt-history.json).
     Returns (error or None, history entry, backend, route). Used by the web UI and the mobile API."""
     # A prompt about a task goes to the pane that owns it; else a reply in a conversation goes back to the pane of
@@ -472,7 +472,8 @@ def send_prompt(c, text, item=None, images=(), parent=None, pick=None, profile=N
         root = next((e for e in core.history_read() if e.get("id") == parent), None)
         origin = core.hook_origin(root)
     be, r = routed(c, origin=origin, pick=pick, item=item, profile=profile)
-    msg = core.prompt_message(item, text, images, core.eff(c)["prefix"])
+    # `tag` is read by the PM (e.g. "[HP · suara]") and is not part of the history entry.
+    msg = core.prompt_message(item, "%s %s" % (tag, text.strip()) if tag else text, images, core.eff(c)["prefix"])
     err = be.send(msg)
     status = "gagal" if err else ("dry-run" if dry_run() else "terkirim")
     entry = core.history_add(item, text.strip(), status, err, images, parent,

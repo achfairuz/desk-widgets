@@ -1,6 +1,8 @@
-"""Voice: Agora AccessToken2, the agora/device decision, STT session start/stop and the monthly usage log."""
+"""Voice: Agora AccessToken2, the agora/device decision, STT session start/stop and the usage log (STT total, RTC per month)."""
 
+import datetime
 import os
+import time
 import unittest
 
 from helpers import DataDirTest
@@ -80,7 +82,7 @@ class DecideTest(VoiceBase, DataDirTest):
         self.assertEqual((d["mode"], d["agoraAvailable"], d["reason"]), ("device", False, "notConfigured"))
         self.assertEqual((d["usage"]["usedMinutes"], d["usage"]["freeMinutes"], d["usage"]["switchAtRemaining"]),
                          (0.0, 300, 30))
-        self.assertRegex(d["usage"]["resetAt"], r"^\d{4}-\d{2}-01T00:00:00")
+        self.assertEqual((d["usage"]["scope"], d["usage"]["resetAt"]), ("total", None))
         self.assertEqual(va.start_session("dev1")["mode"], "device")
         self.assertFalse(os.path.exists(os.path.join(self.home, "agora-secrets.json")))
 
@@ -133,27 +135,34 @@ class DecideTest(VoiceBase, DataDirTest):
         with self.assertRaises(core.DeskError):
             va.end_session(s["sessionId"], 1)
         u = self.read_json("voice-usage.json")
-        self.assertEqual(list(u["months"].values())[0]["sessions"], 1)
+        self.assertEqual((u["stt"]["sessions"], list(u["rtc"].values())[0]["sessions"]), (1, 1))
+        self.assertNotIn("months", u)
         self.assertEqual(u["open"], {})
 
-    def test_usage_is_per_month_and_stale_sessions_are_counted(self):
+    def test_free_minutes_are_a_total_and_old_monthly_logs_are_summed(self):
         self.configure()
-        import datetime
-        import time
         this = datetime.datetime.now().strftime("%Y-%m")
-        self.write_json("voice-usage.json", {"months": {"2020-01": {"seconds": 600000, "sessions": 9},
+        self.write_json("voice-usage.json", {"months": {"2020-01": {"seconds": 600, "sessions": 9},
                                                         this: {"seconds": 90, "sessions": 2}},
                                              "open": {"old": {"startedTs": time.time() - 3600, "month": this}}})
         u = va.usage()
-        self.assertEqual(u["usedMinutes"], 11.5)          # 90 s + a forgotten session counted as 600 s
-        self.assertEqual(self.read_json("voice-usage.json")["open"], {})
+        self.assertEqual(u["usedMinutes"], 21.5)          # both months + a forgotten session counted as 600 s
+        self.assertEqual((u["rtc"]["month"], u["rtc"]["usedMinutes"]), (this, 11.5))    # RTC stays per month
+        d = self.read_json("voice-usage.json")
+        self.assertEqual((d["stt"], d["open"], "months" in d), ({"seconds": 1290.0, "sessions": 12}, {}, False))
+        self.assertEqual(va.usage()["usedMinutes"], 21.5)                               # migrated once
+        # an older server that is still running writes the monthly format again: it is added, not lost
+        self.write_json("voice-usage.json", dict(d, months={this: {"seconds": 60, "sessions": 1}}))
+        self.assertEqual(va.usage()["usedMinutes"], 22.5)
+        next_year = datetime.datetime.now() + datetime.timedelta(days=366)
+        later = va.usage(now=next_year)
+        self.assertEqual((later["usedMinutes"], later["rtc"]["usedMinutes"]), (22.5, 0.0))
 
     def test_low_quota_switches_to_device(self):
         self.configure(freeMinutes=100, switchAtRemaining=20)
-        import datetime
-        self.write_json("voice-usage.json", {"months": {datetime.datetime.now().strftime("%Y-%m"): {"seconds": 79 * 60, "sessions": 5}}})
+        self.write_json("voice-usage.json", {"stt": {"seconds": 79 * 60, "sessions": 5}})
         self.assertEqual(va.decide()["mode"], "agora")     # 21 minutes left
-        self.write_json("voice-usage.json", {"months": {datetime.datetime.now().strftime("%Y-%m"): {"seconds": 81 * 60, "sessions": 5}}})
+        self.write_json("voice-usage.json", {"months": {"2020-01": {"seconds": 81 * 60, "sessions": 5}}})
         d = va.decide()
         self.assertEqual((d["mode"], d["reason"], d["agoraAvailable"]), ("device", "quota", False))
         self.assertEqual(va.start_session()["reason"], "quota")
@@ -190,7 +199,8 @@ class VoiceEndpointTest(VoiceBase, MobileServerTest):
         self.pair()
         st, c = self.m("GET", "/voice/config")
         self.assertEqual((st, c["mode"], c["agoraAvailable"], c["reason"]), (200, "device", False, "notConfigured"))
-        self.assertEqual(sorted(c["usage"]), ["freeMinutes", "resetAt", "switchAtRemaining", "usedMinutes"])
+        self.assertEqual(sorted(c["usage"]), ["freeMinutes", "resetAt", "rtc", "scope", "switchAtRemaining", "usedMinutes"])
+        self.assertEqual((c["call"]["available"], c["call"]["reason"], c["call"]["maxMinutes"]), (False, "notConfigured", 15))
         st, s = self.m("POST", "/voice/session")
         self.assertEqual((st, s["mode"], s["reason"]), (200, "device", "notConfigured"))
         self.assertEqual(self.m("GET", "/voice/config", token="")[0], 401)
