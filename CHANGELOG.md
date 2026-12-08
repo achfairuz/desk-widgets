@@ -4,10 +4,15 @@
 
 ### DeskWidgets Mobile: the Mac side (`deskctl serve --mobile`)
 
-- New `deskctl serve --mobile`: besides `127.0.0.1` the server listens on this Mac's Tailscale address (found with
-  `tailscale ip -4`, or `--host <ip>`) and serves `/api/mobile/*` for the phone app, as written in
-  `docs/mobile-api.md`. Nothing is opened to the public internet. Other computers only get `/api/mobile/*` and
-  `/api/health`; the web UI and its API stay on localhost.
+- New `deskctl serve --mobile`: besides `127.0.0.1` the server listens on this Mac's LAN (Wi-Fi) address and, if
+  there is one, its Tailscale address, and serves `/api/mobile/*` for the phone app, as written in
+  `docs/mobile-api.md`. Nothing is installed on the phone besides the app and nothing is opened to the public
+  internet. Other computers only get `/api/mobile/*` and `/api/health`; the web UI and its API stay on localhost.
+- Network listeners are HTTPS only, with a self-signed certificate made once by the system's `openssl`
+  (`mobile-tls.crt` / `mobile-tls.key`, key mode 600). Its SHA-256 is in the QR code (`fp=`) and the pair answer so
+  the app can pin it. The server is announced as `_deskwidgets._tcp` (`dns-sd`) and follows a changed LAN address.
+  `--no-lan` leaves the LAN out, `--host <ip>` listens on one address; public addresses are refused.
+- `POST /api/mobile/pm/send` takes `item`, so a question about a task reaches the PM tab that owns it.
 - Pairing: `deskctl mobile pair` (QR in the terminal + 6-digit code) or the menu bar › "Sambungkan HP…" in the
   macOS app. A code lasts 5 minutes and works once; 5 wrong codes lock pairing for 5 minutes. Device tokens are
   stored as SHA-256 only (`mobile-devices.json`); `deskctl mobile devices`, `deskctl mobile revoke <id|name>`.

@@ -1,10 +1,13 @@
-"""A small QR Code encoder (stdlib only) for `deskctl mobile pair`: byte mode, error correction L, versions 1-6
-(up to 134 bytes — enough for the pairing link). `matrix(text)` → list of rows of booleans (True = dark), or None
+"""A small QR Code encoder (stdlib only) for `deskctl mobile pair`: byte mode, error correction L, versions 1-9
+(up to 230 bytes — enough for the pairing link). `matrix(text)` → list of rows of booleans (True = dark), or None
 when the text is too long; `terminal(text)` → lines to print (light-on-dark terminals scan fine: the code is drawn
 dark on a white block)."""
 
 # version: (data codewords per block, blocks, error correction codewords per block)
-_VERSIONS = {1: (19, 1, 7), 2: (34, 1, 10), 3: (55, 1, 15), 4: (80, 1, 20), 5: (108, 1, 26), 6: (68, 2, 18)}
+_VERSIONS = {1: (19, 1, 7), 2: (34, 1, 10), 3: (55, 1, 15), 4: (80, 1, 20), 5: (108, 1, 26), 6: (68, 2, 18),
+             7: (78, 2, 20), 8: (97, 2, 24), 9: (116, 2, 30)}
+# alignment pattern centres of versions 7-9 (below 7 there is a single pattern near the bottom-right corner)
+_ALIGN = {7: (6, 22, 38), 8: (6, 24, 42), 9: (6, 26, 46)}
 
 _EXP = [0] * 512
 _LOG = [0] * 256
@@ -106,10 +109,23 @@ def matrix(text):
                 d = max(abs(dx), abs(dy))
                 put(cx + dx, cy + dy, d != 2 and d != 4)
     if version >= 2:
-        c = 4 * version + 10
-        for dy in range(-2, 3):
-            for dx in range(-2, 3):
-                put(c + dx, c + dy, max(abs(dx), abs(dy)) != 1)
+        pos = _ALIGN.get(version) or (6, 4 * version + 10)
+        for cx in pos:
+            for cy in pos:
+                if (cx, cy) in ((pos[0], pos[0]), (pos[0], pos[-1]), (pos[-1], pos[0])):
+                    continue                     # under a finder pattern
+                for dy in range(-2, 3):
+                    for dx in range(-2, 3):
+                        put(cx + dx, cy + dy, max(abs(dx), abs(dy)) != 1)
+    if version >= 7:                             # version information, two copies
+        rem = version
+        for _ in range(12):
+            rem = (rem << 1) ^ ((rem >> 11) * 0x1F25)
+        bits = (version << 12) | rem
+        for i in range(18):
+            a, b = n - 11 + i % 3, i // 3
+            put(a, b, (bits >> i) & 1)
+            put(b, a, (bits >> i) & 1)
 
     def put_format(mask):
         d = (1 << 3) | mask                      # error correction level L = 01

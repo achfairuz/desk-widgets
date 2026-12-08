@@ -13,7 +13,7 @@ import unittest
 from helpers import DESKCTL, DataDirTest, ServerTest
 from test_agents import PROCEED, FakeHerdr, pane
 
-from deskwidgets import agents, backends, core, mobile, qr
+from deskwidgets import agents, backends, core, lan, mobile, qr
 
 
 class MobileServerTest(ServerTest):
@@ -21,6 +21,7 @@ class MobileServerTest(ServerTest):
         ServerTest.setUp(self)
         self.srv.mobile_api = True
         os.environ["DESKWIDGETS_TAILSCALE_IP"] = "100.101.102.103"
+        os.environ["DESKWIDGETS_LAN_IP"] = "192.168.7.20"
         mobile.reset_cache()
         mobile.RUNNER = None
         self.init_audit()
@@ -30,6 +31,7 @@ class MobileServerTest(ServerTest):
         mobile.RUNNER = None
         mobile.reset_cache()
         os.environ.pop("DESKWIDGETS_TAILSCALE_IP", None)
+        os.environ.pop("DESKWIDGETS_LAN_IP", None)
         ServerTest.tearDown(self)
 
     def pair(self, name="HP Fairuz"):
@@ -60,12 +62,17 @@ class PairingTest(MobileServerTest):
     def test_pair_gives_a_token_and_stores_only_its_hash(self):
         p = mobile.pair_start()
         self.assertRegex(p["code"], r"^\d{6}$")
-        self.assertEqual(p["url"], "deskwidgets://pair?host=100.101.102.103&port=47823&code=%s&name=%s" % (
-            p["code"], mobile.quote(mobile.mac_name()[:40], safe="")))
+        fp = lan.fingerprint()
+        self.assertRegex(fp, r"^[0-9a-f]{64}$")
+        self.assertEqual(p["url"], "deskwidgets://pair?host=192.168.7.20&port=47823&code=%s&name=%s"
+                                   "&lan=192.168.7.20&ts=100.101.102.103&fp=%s" % (
+            p["code"], mobile.quote(mobile.mac_name()[:40], safe=""), fp))
         st, r, _ = self.request("POST", "/api/mobile/pair", {"code": p["code"], "deviceName": "Pixel", "platform": "Android"},
                                 token=False)
         self.assertEqual(st, 200)
-        self.assertEqual(sorted(r), ["deviceId", "deviceToken", "macName", "profile"])
+        self.assertEqual(sorted(r), ["addresses", "deviceId", "deviceToken", "fp", "macName", "port", "profile"])
+        self.assertEqual((r["fp"], r["port"]), (fp, 47823))
+        self.assertEqual(r["addresses"], {"lan": ["192.168.7.20"], "tailscale": "100.101.102.103"})
         self.assertEqual(r["profile"], "developer")
         with open(os.path.join(self.home, "mobile-devices.json"), encoding="utf-8") as f:
             raw = f.read()
@@ -157,24 +164,6 @@ class PairingTest(MobileServerTest):
             self.assertEqual(self.m("GET", "/home")[0], 200)
         finally:
             self.server_mod.Handler._is_local = orig
-
-    def test_second_listener_accepts_its_own_host(self):
-        try:
-            srv, hub = self.server_mod.make_server("127.0.0.1", 0, token="t", mobile_api=True, also=("::1",))
-        except OSError:
-            self.skipTest("no IPv6 loopback")
-        try:
-            port = srv.server_address[1]
-            self.assertEqual(len(srv.extra), 1)
-            self.assertEqual(srv.extra[0].server_address[1], port)
-            for s in (srv, srv.extra[0]):
-                self.assertIn("[::1]:%d" % port, s.allowed_hosts)
-                self.assertIn("127.0.0.1:%d" % port, s.allowed_hosts)
-                self.assertTrue(s.mobile_api)
-        finally:
-            hub.stop()
-            for s in [srv] + srv.extra:
-                s.server_close()
 
 
 class DataTest(MobileServerTest):
@@ -546,7 +535,8 @@ class HelpersTest(DataDirTest):
         self.assertEqual(ev, [("action", {"id": "dlg-abc", "kind": "pmQuestion", "title": "Lanjut?"})])
 
     def test_server_info_of_a_dead_process_is_ignored(self):
-        self.write_json("mobile-server.json", {"host": "100.70.1.2", "port": 47900, "pid": os.getpid()})
+        self.write_json("mobile-server.json", {"host": "100.70.1.2", "port": 47900, "pid": os.getpid(), "lan": [],
+                                               "tailscale": "100.70.1.2", "fp": "ab" * 32})
         self.assertEqual(mobile.server_info()["port"], 47900)
         p = mobile.pair_start()
         self.assertEqual((p["host"], p["port"], p["serverRunning"]), ("100.70.1.2", 47900, True))
@@ -569,8 +559,10 @@ class HelpersTest(DataDirTest):
         self.assertTrue(m[29][8])
         self.assertEqual(len(qr.matrix("hi")), 21)
         self.assertEqual(len(qr.matrix("x" * 134)), 41)
-        self.assertIsNone(qr.matrix("x" * 135))
-        self.assertEqual(qr.terminal("x" * 135), [])
+        self.assertEqual(len(qr.matrix("x" * 135)), 45)        # version 7: alignment grid + version information
+        self.assertEqual(len(qr.matrix("x" * 230)), 53)
+        self.assertIsNone(qr.matrix("x" * 231))
+        self.assertEqual(qr.terminal("x" * 231), [])
         lines = qr.terminal("hi")
         self.assertEqual((len(lines), len(lines[0])), (13, 25))
 
@@ -583,13 +575,16 @@ class HelpersTest(DataDirTest):
 class CliTest(DataDirTest):
     def run_cli(self, *args):
         p = subprocess.run([sys.executable, DESKCTL] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                           env=dict(os.environ, DESKWIDGETS_TAILSCALE_IP="100.101.102.103"))
+                           env=dict(os.environ, DESKWIDGETS_TAILSCALE_IP="100.101.102.103",
+                                    DESKWIDGETS_LAN_IP="192.168.7.20"))
         return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
 
     def test_pair_devices_revoke(self):
         code, out, err = self.run_cli("mobile", "pair")
         self.assertEqual(code, 0, err)
-        self.assertIn("deskwidgets://pair?host=100.101.102.103&port=47823&code=", out)
+        self.assertIn("deskwidgets://pair?host=192.168.7.20&port=47823&code=", out)
+        self.assertIn("&fp=", out)
+        self.assertIn("Sidik  : ", out)
         self.assertIn("█", out)                         # the QR code
         self.assertIn("deskctl serve --mobile", err)         # server is not running
         saved = self.read_json("mobile-pairing.json")["code"]

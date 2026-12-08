@@ -660,12 +660,13 @@ Releases are built by GitHub Actions ([`.github/workflows/release.yml`](.github/
 
 ## Phone app (DeskWidgets Mobile)
 
-`deskctl serve --mobile` also serves the phone app over [Tailscale](https://tailscale.com) (never the public
-internet): besides `127.0.0.1` it listens on this Mac's Tailscale address and answers `/api/mobile/*`. The contract
-is in [`docs/mobile-api.md`](docs/mobile-api.md).
+`deskctl serve --mobile` also serves the phone app on the same Wi-Fi (and over
+[Tailscale](https://tailscale.com) if you already use it), never the public internet: besides `127.0.0.1` it listens
+on this Mac's LAN address and answers `/api/mobile/*` over HTTPS with a certificate the app pins. The phone needs
+only the app. The contract is in [`docs/mobile-api.md`](docs/mobile-api.md).
 
 ```bash
-deskctl serve --mobile            # prints DESKWIDGETS_MOBILE http://100.x.y.z:47823
+deskctl serve --mobile            # prints DESKWIDGETS_MOBILE https://192.168.x.y:47823  (--no-lan, --host <ip>)
 deskctl mobile pair               # QR + 6-digit code (5 minutes, single use); also menu bar › "Sambungkan HP…"
 deskctl mobile devices            # paired phones;  deskctl mobile revoke <id|name>
 deskctl mobile voice              # voice mode now (agora / device) and this month's minutes

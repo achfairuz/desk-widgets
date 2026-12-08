@@ -160,8 +160,9 @@ USAGE = """Pakai:
                                           sistem untuk tiap dialog baru; Ctrl+C untuk berhenti
   deskctl serve [--host 127.0.0.1] [--port 47823] [--open] [--token-file PATH] [--mobile]
                                           UI web (dashboard semua widget) di browser / app desktop
-  deskctl serve --mobile [--host <ip>]    juga melayani app HP "DeskWidgets Mobile" (/api/mobile) di IP Tailscale
-                                          Mac ini (dideteksi dengan `tailscale ip -4`, atau --host) + 127.0.0.1
+  deskctl serve --mobile [--host <ip>] [--no-lan]
+                                          juga melayani app HP "DeskWidgets Mobile" (/api/mobile) lewat HTTPS di
+                                          IP LAN (Wi-Fi) dan Tailscale Mac ini (atau hanya --host) + 127.0.0.1
   deskctl mobile pair [--json]            QR + kode 6 digit untuk menyambungkan HP (5 menit, sekali pakai)
   deskctl mobile devices [--json]         HP yang tersambung
   deskctl mobile revoke <id|nama>         cabut akses satu HP
@@ -963,14 +964,18 @@ def _mobile(o, args):
         if not r["serverRunning"]:
             o.eprint("deskctl: server mobile belum jalan; nyalakan dulu: deskctl serve --mobile")
         if not r["host"]:
-            o.eprint("deskctl: IP Tailscale Mac ini tidak ditemukan (Tailscale menyala?); QR tidak dibuat. "
-                     "Di app HP isi alamat Mac + kode di bawah secara manual.")
+            o.eprint("deskctl: Mac ini belum tersambung ke Wi-Fi/LAN atau Tailscale; QR tidak dibuat.")
+        elif not r["url"]:
+            o.eprint("deskctl: sertifikat HTTPS tidak bisa dibuat (openssl tidak ditemukan?); QR tidak dibuat.")
         else:
             for line in qr.terminal(r["url"]):
                 o.print(line)
             o.print(r["url"])
         o.print("Kode   : %s %s" % (r["code"][:3], r["code"][3:]))
-        o.print("Mac    : %s  (%s:%d)" % (r["name"], r["host"] or "?", r["port"]))
+        o.print("Mac    : %s  (%s, port %d)" % (r["name"], ", ".join(
+            r["lan"] + ([r["tailscale"] + " Tailscale"] if r["tailscale"] else [])) or "?", r["port"]))
+        if r["fp"]:     # compare with the phone when it was found by Bonjour instead of the QR code
+            o.print("Sidik  : %s" % " ".join(r["fp"][i:i + 4].upper() for i in range(0, 16, 4)))
         o.print("Berlaku: 5 menit, sekali pakai (sampai %s)" % r["expiresAt"][11:16])
     elif sub == "devices" and len(args) == 1:
         devs = [{k: v for k, v in d.items() if k != "tokenHash"} for d in mobile.devices()]

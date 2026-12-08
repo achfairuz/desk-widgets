@@ -19,12 +19,14 @@
   `gh api`, read-only) every `conflicts.interval` seconds (default 300) unless `conflicts.enabled` is false, and
   right away when the set of watched PRs changes. Results land in pr-conflicts.json; audit items get
   `conflict` / `conflictPrs`.
-- `--mobile` also listens on this computer's Tailscale IPv4 (`tailscale ip -4`, or `--host <ip>`) and serves
-  /api/mobile/* for the DeskWidgets Mobile app (docs/mobile-api.md): pairing by QR / 6-digit code, then
-  `Authorization: Bearer <device token>` (deskwidgets/mobile.py, deskwidgets/voice_agora.py). Clients that are not
-  on 127.0.0.1 only get /api/mobile/* and /api/health, never the web UI or its API. GET /api/mobile/events is the
-  same hub translated to `home` / `pm` / `action` / `ping`. Prints `DESKWIDGETS_MOBILE http://<ip>:<port>` and
-  writes mobile-server.json while it runs.
+- `--mobile` also serves /api/mobile/* to the DeskWidgets Mobile app (docs/mobile-api.md) on this computer's LAN
+  address(es) and, when there is one, its Tailscale address: always HTTPS with the self-signed certificate of
+  deskwidgets/lan.py (the phone pins its SHA-256), announced as `_deskwidgets._tcp`. Pairing by QR / 6-digit code,
+  then `Authorization: Bearer <device token>` (deskwidgets/mobile.py, deskwidgets/voice_agora.py). `--no-lan`
+  leaves the LAN out; `--host <ip>` listens on that address only. Public addresses are never listened on, and
+  clients with one are dropped. Those network listeners only get /api/mobile/* and /api/health, never the web UI or
+  its API. GET /api/mobile/events is the same hub translated to `home` / `pm` / `action` / `ping`. Prints
+  `DESKWIDGETS_MOBILE https://<ip>:<port>` per address and writes mobile-server.json while it runs.
 """
 
 import argparse
@@ -44,11 +46,15 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, unquote
 
-from . import VERSION, agents, backends, conflicts, core, mobile, voice_agora
+from . import VERSION, agents, backends, conflicts, core, lan, mobile, voice_agora
 
 DEFAULT_PORT = 47823
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "web")
 MAX_BODY = 16 * 1024 * 1024
+MAX_REMOTE_BODY = 1024 * 1024         # the phone only sends small JSON
+REMOTE_TIMEOUT = 60                   # idle network connections are dropped (SSE pings every 15 s)
+HANDSHAKE_TIMEOUT = 10
+SYNC_SECONDS = 20                     # how often --mobile looks for a new LAN / Tailscale address
 TAURI_ORIGINS = ("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost")
 
 # Widgets of the web UI → config.json widgets.enabled ids.
@@ -442,32 +448,68 @@ class HTTPError(Exception):
 
 
 class Server(ThreadingHTTPServer):
+    """One listener. With `tls` it is a network listener for the phone (HTTPS, mobile API only); without, the
+    local one for the web UI."""
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, addr, token, hub, mobile_api=False, also_hosts=()):
+    def __init__(self, addr, token, hub, mobile_api=False, tls=None, names=()):
         self.token = token
         self.hub = hub
         self.mobile_api = mobile_api      # serve /api/mobile/* (deskctl serve --mobile)
-        self.extra = []                   # more listeners of the same server (the Tailscale address)
+        self.tls = tls
+        self.extra = []                   # the network listeners that go with this local one
         self.shutting_down = threading.Event()
         if ":" in addr[0]:
             self.address_family = socket.AF_INET6
         ThreadingHTTPServer.__init__(self, addr, Handler)
         port = self.server_address[1]
         host = addr[0]
-        hosts = {"127.0.0.1", "localhost", "[::1]"}
-        for host in (host,) + tuple(also_hosts):
+        if tls is None:
+            hosts = {"127.0.0.1", "localhost", "[::1]"}
             if host not in ("0.0.0.0", "::", "", "127.0.0.1", "localhost", "::1"):
                 hosts.add("[%s]" % host if ":" in host else host)
+        else:                             # only the names the phone can have used for this listener
+            hosts = {"[%s]" % host if ":" in host else host}
+            hosts.update(n.lower() for n in names if n)
         for h in (os.environ.get("DESKWIDGETS_ALLOWED_HOSTS") or "").split(","):
             if h.strip():
                 hosts.add(h.strip())
         self.allowed_hosts = set("%s:%d" % (h, port) for h in hosts)
-        self.allowed_origins = set("http://" + h for h in self.allowed_hosts) | set(TAURI_ORIGINS)
+        scheme = "http://" if tls is None else "https://"
+        self.allowed_origins = set(scheme + h for h in self.allowed_hosts)
+        if tls is None:
+            self.allowed_origins |= set(TAURI_ORIGINS)
         for o in (os.environ.get("DESKWIDGETS_ALLOWED_ORIGINS") or "").split(","):
             if o.strip():
                 self.allowed_origins.add(o.strip().rstrip("/"))
+
+    def verify_request(self, request, client_address):
+        return self.tls is None or lan.client_allowed(client_address[0])
+
+    def finish_request(self, request, client_address):
+        # Runs in the request's own thread, so a slow TLS handshake never holds up the accept loop.
+        if self.tls is None:
+            return ThreadingHTTPServer.finish_request(self, request, client_address)
+        try:
+            request.settimeout(HANDSHAKE_TIMEOUT)
+            conn = self.tls.wrap_socket(request, server_side=True)
+        except OSError:                   # plain HTTP, a scanner, a phone that refused the certificate
+            return
+        try:
+            conn.settimeout(REMOTE_TIMEOUT)
+            ThreadingHTTPServer.finish_request(self, conn, client_address)
+        finally:
+            self.shutdown_request(conn)
+
+    def start(self):
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.25}, name="deskwidgets-http",
+                         daemon=True).start()
+
+    def stop(self):
+        self.shutting_down.set()
+        self.shutdown()
+        self.server_close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -524,7 +566,7 @@ class Handler(BaseHTTPRequestHandler):
         self._json({"ok": False, "error": message}, status)
 
     def _is_local(self):
-        return self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
+        return self.server.tls is None and self.client_address[0] in ("127.0.0.1", "::1", "::ffff:127.0.0.1")
 
     def _check_host(self):
         host = (self.headers.get("Host") or "").strip().lower()
@@ -545,7 +587,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _body(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > MAX_BODY:
+        if n > (MAX_BODY if self.server.tls is None else MAX_REMOTE_BODY):
             raise HTTPError(413, "body too large")
         return self.rfile.read(n) if n > 0 else b""
 
@@ -581,7 +623,7 @@ class Handler(BaseHTTPRequestHandler):
             if p.startswith("/api/mobile/"):
                 self._mobile(method, p[len("/api/mobile"):], q)
             elif not self._is_local() and p != "/api/health":
-                # Other computers (the Tailscale address) only get the mobile API, never the web UI or its API.
+                # Other computers (LAN, Tailscale) only get the mobile API, never the web UI or its API.
                 raise HTTPError(403, "only /api/mobile is served on this address")
             elif p.startswith("/api/") or p == "/api":
                 self._api(method, p[len("/api"):], q)
@@ -989,21 +1031,79 @@ def write_token(token, token_file=None):
 
 
 def make_server(host="127.0.0.1", port=DEFAULT_PORT, token=None, interval=0.5, agent_runner=None,
-                conflict_runner=None, mobile_api=False, also=()):
-    """Build (server, hub) without serving; used by `main` and the tests. `also` = more addresses to listen on
-    with the same port, token and hub (srv.extra); `mobile_api` switches /api/mobile/* on."""
+                conflict_runner=None, mobile_api=False):
+    """Build (server, hub) without serving; used by `main` and the tests. `mobile_api` switches /api/mobile/* on;
+    network listeners for the phone are added with `add_remote`."""
     core.ensure_dir()
     hub = Hub(interval, agent_runner, conflict_runner)
     token = token or secrets.token_urlsafe(32)
-    srv = Server((host, port), token, hub, mobile_api, also)
-    try:
-        for h in also:
-            srv.extra.append(Server((h, srv.server_address[1]), token, hub, mobile_api, (host,) + tuple(also)))
-    except OSError:
-        for x in srv.extra + [srv]:
-            x.server_close()
-        raise
-    return srv, hub
+    return Server((host, port), token, hub, mobile_api), hub
+
+
+def add_remote(srv, ip, tls, port=None, names=()):
+    """An HTTPS listener on `ip` that shares the token and hub of `srv` (same port unless given); in srv.extra."""
+    x = Server((ip, srv.server_address[1] if port is None else port), srv.token, srv.hub, srv.mobile_api, tls, names)
+    srv.extra.append(x)
+    return x
+
+
+class Network(object):
+    """The phone-facing listeners of `deskctl serve --mobile`. `sync()` follows the computer's addresses (another
+    Wi-Fi, Tailscale starting) and keeps mobile-server.json and the Bonjour announcement up to date."""
+
+    def __init__(self, srv, tls, fp, finder):
+        self.srv = srv
+        self.tls = tls
+        self.fp = fp
+        self.finder = finder              # () → {"lan": [ip…], "tailscale": ip or ""}
+        self.port = srv.server_address[1]
+        self.names = (lan.local_hostname(),)
+        self.listeners = {}               # ip → Server
+        self.failed = set()
+        self.bonjour = None
+        self.written = None
+
+    def sync(self, out=None):
+        found = self.finder()
+        want = [ip for ip in found["lan"] + [found["tailscale"]] if ip]
+        for ip in [ip for ip in self.listeners if ip not in want]:
+            x = self.listeners.pop(ip)
+            self.srv.extra.remove(x)
+            x.stop()
+        for ip in want:
+            if ip in self.listeners:
+                continue
+            try:
+                x = add_remote(self.srv, ip, self.tls, names=self.names)
+            except OSError as e:
+                if ip not in self.failed:
+                    sys.stderr.write("deskctl serve: cannot listen on %s:%d: %s\n" % (ip, self.port, e))
+                    self.failed.add(ip)
+                continue
+            self.failed.discard(ip)
+            x.start()
+            self.listeners[ip] = x
+            if out:
+                out.write("DESKWIDGETS_MOBILE https://%s:%d\n" % (ip, self.port))
+                out.flush()
+        now = ([ip for ip in found["lan"] if ip in self.listeners],
+               found["tailscale"] if found["tailscale"] in self.listeners else "")
+        if now != self.written:
+            self.written = now
+            mobile.write_server_info(self.port, now[0], now[1], self.fp)
+        if now[0] and self.bonjour is None:
+            self.bonjour = lan.bonjour_start(self.port, mobile.mac_name(), self.fp)
+        elif not now[0]:
+            lan.bonjour_stop(self.bonjour)
+            self.bonjour = None
+
+    def stop(self):
+        lan.bonjour_stop(self.bonjour)
+        for x in self.listeners.values():
+            x.stop()
+        self.listeners.clear()
+        del self.srv.extra[:]
+        mobile.clear_server_info()
 
 
 def main(argv=None):
@@ -1013,33 +1113,31 @@ def main(argv=None):
     ap.add_argument("--open", action="store_true", help="open the dashboard in the default browser")
     ap.add_argument("--token-file", default=None)
     ap.add_argument("--mobile", action="store_true",
-                    help="serve /api/mobile for the DeskWidgets Mobile app on this computer's Tailscale address "
-                         "(or --host) as well as on 127.0.0.1")
+                    help="serve /api/mobile for the DeskWidgets Mobile app over HTTPS on this computer's LAN and "
+                         "Tailscale addresses (or only --host), besides 127.0.0.1")
+    ap.add_argument("--no-lan", action="store_true", help="with --mobile: do not listen on the local network")
     a = ap.parse_args(argv)
     core.ORIGIN_FROM_ENV = False      # this process's own pane is not the origin of web UI actions
-    also, mobile_host = (), ""
     local = ("127.0.0.1", "localhost", "::1")
+    finder = None
     if a.mobile:
-        # 127.0.0.1 plus one address the phone can reach: --host when given, else the Tailscale IPv4.
-        mobile_host = a.host if a.host not in local else mobile.tailscale_ip()
+        # 127.0.0.1 stays plain HTTP for the web UI; everything the phone reaches is a separate HTTPS listener.
+        chosen = a.host if a.host not in local else ""
         a.host = "127.0.0.1"
-        if mobile_host in ("0.0.0.0", "::", ""):
-            if mobile_host:
-                sys.stderr.write("deskctl serve: --mobile does not listen on every interface; give the Tailscale "
-                                 "address with --host\n")
+        if chosen:
+            if not lan.client_allowed(chosen):
+                sys.stderr.write("deskctl serve: --mobile only listens on a LAN or Tailscale address, not on %s\n" % chosen)
                 return 2
-            sys.stderr.write("deskctl serve: warning: no Tailscale address found (is Tailscale running?); the "
-                             "mobile API is on 127.0.0.1 only. Start Tailscale or pass --host <100.x.y.z>\n")
+            ts = mobile._is_tailscale(chosen)
+            finder = lambda: {"lan": [] if ts else [chosen], "tailscale": chosen if ts else ""}
         else:
-            if not mobile._is_tailscale(mobile_host):
-                sys.stderr.write("deskctl serve: warning: %s is not a Tailscale address (100.64.0.0/10)\n" % mobile_host)
-            also = (mobile_host,)
+            finder = lambda: mobile.addresses(use_lan=not a.no_lan)
     elif a.host not in local:
         sys.stderr.write("deskctl serve: warning: listening on %s, not only on this computer\n" % a.host)
     try:
-        srv, hub = make_server(a.host, a.port, mobile_api=a.mobile, also=also)
+        srv, hub = make_server(a.host, a.port, mobile_api=a.mobile)
     except OSError as e:
-        sys.stderr.write("deskctl serve: cannot listen on %s:%d: %s\n" % (" + ".join((a.host,) + also), a.port, e))
+        sys.stderr.write("deskctl serve: cannot listen on %s:%d: %s\n" % (a.host, a.port, e))
         return 1
     token_path = write_token(srv.token, a.token_file)
     port = srv.server_address[1]
@@ -1056,29 +1154,41 @@ def main(argv=None):
             except (ValueError, OSError):
                 pass
     hub.start()
-    for x in [srv] + srv.extra:
-        threading.Thread(target=x.serve_forever, kwargs={"poll_interval": 0.25}, name="deskwidgets-http",
-                         daemon=True).start()
+    srv.start()
     sys.stdout.write("DESKWIDGETS_READY %s\n" % url)
-    if a.mobile:
-        mobile.write_server_info(mobile_host, port)
-        sys.stdout.write("DESKWIDGETS_MOBILE http://%s:%d\n" % (mobile_host or "127.0.0.1", port))
     sys.stdout.flush()
+    network = None
+    if a.mobile:
+        try:
+            tls, fp = lan.ensure_cert()
+            network = Network(srv, tls, fp, finder)
+            network.sync(sys.stdout)
+        except core.DeskError as e:
+            sys.stderr.write("deskctl serve: warning: %s; the mobile API is on 127.0.0.1 only\n" % e.message)
+        if network and not network.listeners:
+            sys.stderr.write("deskctl serve: warning: no LAN or Tailscale address yet; the mobile API is on "
+                             "127.0.0.1 only until the Mac joins a network\n")
+        if not network or not network.listeners:
+            sys.stdout.write("DESKWIDGETS_MOBILE http://127.0.0.1:%d\n" % port)
+            sys.stdout.flush()
     sys.stderr.write("deskctl serve: token in %s\n" % token_path)
     if a.open:
         threading.Thread(target=webbrowser.open, args=("%s/?token=%s" % (url, srv.token),), daemon=True).start()
     try:
+        next_sync = time.time() + SYNC_SECONDS
         while not stop.wait(0.5):
-            pass
+            if network and time.time() >= next_sync:
+                try:
+                    network.sync(sys.stdout)
+                except Exception as e:    # keep serving whatever happens
+                    sys.stderr.write("deskctl serve: network check error: %s\n" % e)
+                next_sync = time.time() + SYNC_SECONDS
     except KeyboardInterrupt:
         pass
     hub.stop()
-    for x in [srv] + srv.extra:
-        x.shutting_down.set()
-        x.shutdown()
-        x.server_close()
-    if a.mobile:
-        mobile.clear_server_info()
+    if network:
+        network.stop()
+    srv.stop()
     # Close the file before removing it: Windows cannot delete a file that is still open.
     try:
         with open(token_path, encoding="utf-8") as f:

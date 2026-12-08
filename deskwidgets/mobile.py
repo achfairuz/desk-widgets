@@ -1,6 +1,7 @@
 """DeskWidgets Mobile: the data behind `/api/mobile/*` (contract: docs/mobile-api.md) and `deskctl mobile …`.
 
-The phone reaches `deskctl serve --mobile` over Tailscale only. This module holds pairing (QR / 6-digit code),
+The phone reaches `deskctl serve --mobile` over the same Wi-Fi or Tailscale, always HTTPS (deskwidgets/lan.py).
+This module holds pairing (QR / 6-digit code),
 device tokens (only their SHA-256 is stored), and the views and actions of the app. Everything reuses what the
 widgets already do: prompts go through backends.send_prompt (same routing as the Prompt widget), PM popups through
 backends.answer_dialog, agents through deskwidgets/agents.py, tasks through the audit functions of core.
@@ -8,7 +9,7 @@ backends.answer_dialog, agents through deskwidgets/agents.py, tasks through the 
 Files in the data folder (all written 0600):
     mobile-devices.json   {"devices": [{"id", "name", "platform", "tokenHash", "createdAt", "lastSeenAt"}]}
     mobile-pairing.json   {"code", "createdAt", "expiresAt", "fails", "lockedUntil"}   (also written by the macOS app)
-    mobile-server.json    {"host", "port", "pid", "at"} while `deskctl serve --mobile` runs
+    mobile-server.json    {"host", "port", "lan", "tailscale", "fp", "pid", "at"} while `deskctl serve --mobile` runs
     mobile-pm.json        {"items": [...]} messages the phone sent to the PM
 """
 
@@ -24,7 +25,7 @@ import time
 import uuid
 from urllib.parse import quote
 
-from . import agents, backends, core
+from . import agents, backends, core, lan
 
 DEFAULT_PORT = 47823
 PAIR_TTL = 5 * 60
@@ -47,7 +48,7 @@ class ApiError(Exception):
 
 
 # ---------------------------------------------------------------------------------------------------------
-# This Mac: name, Tailscale address, running server
+# This Mac: name, addresses, running server
 
 
 _mac_name = None
@@ -111,8 +112,28 @@ def server_info():
     return d
 
 
-def write_server_info(host, port):
-    core.write_atomic(server_info_path(), {"host": host, "port": port, "pid": os.getpid(), "at": core.now_iso()})
+def write_server_info(port, lan_ips, tailscale, fp):
+    core.write_atomic(server_info_path(), {
+        "host": (list(lan_ips) + [tailscale])[0], "port": port, "lan": list(lan_ips), "tailscale": tailscale,
+        "fp": fp, "pid": os.getpid(), "at": core.now_iso()})
+
+
+def addresses(use_lan=True):
+    """{"lan": [ip…], "tailscale": ip or ""} of this computer now."""
+    return {"lan": lan.lan_ips() if use_lan else [], "tailscale": tailscale_ip()}
+
+
+def connection():
+    """How the phone reaches this Mac: {"port", "fp", "addresses": {"lan", "tailscale"}}; in the pair answer and
+    `home`, so the app follows a changed LAN address."""
+    info = server_info()
+    if info:
+        found = {"lan": [x for x in info.get("lan") or [] if isinstance(x, str)],
+                 "tailscale": str(info.get("tailscale") or "")}
+    else:
+        found = addresses()
+    return {"port": int((info or {}).get("port") or DEFAULT_PORT), "fp": (info or {}).get("fp") or lan.fingerprint(),
+            "addresses": found}
 
 
 def clear_server_info():
@@ -132,16 +153,38 @@ def pairing_path():
     return core.path("mobile-pairing.json")
 
 
-def pair_url(host, port, code, name):
-    return "deskwidgets://pair?host=%s&port=%d&code=%s&name=%s" % (host, int(port), code, quote(name[:40], safe=""))
+QR_MAX = 230        # bytes deskwidgets/qr.py can hold
 
 
-def pair_start(host=None, port=None):
+def pair_url(port, code, name, lan_ips, tailscale, fp):
+    """The QR code text: host/port = the first address to try, lan/ts = all of them, fp = certificate to pin."""
+    hosts = list(lan_ips) + ([tailscale] if tailscale else [])
+    n = name[:40]
+    while True:
+        url = "deskwidgets://pair?host=%s&port=%d&code=%s&name=%s" % (hosts[0], int(port), code, quote(n, safe=""))
+        if lan_ips:
+            url += "&lan=" + ",".join(lan_ips)
+        if tailscale:
+            url += "&ts=" + tailscale
+        url += "&fp=" + fp
+        if len(url) <= QR_MAX or not n:
+            return url
+        n = n[:-1]
+
+
+def pair_start():
     """New 6-digit code (5 minutes, single use; replaces the previous one). Returns what `deskctl mobile pair`
-    and the menu bar show: {"code", "expiresAt", "host", "port", "name", "url", "serverRunning"}."""
-    info = server_info()
-    host = host or (info or {}).get("host") or tailscale_ip()
-    port = int(port or (info or {}).get("port") or DEFAULT_PORT)
+    and the menu bar show: {"code", "expiresAt", "host", "port", "lan", "tailscale", "fp", "name", "url",
+    "serverRunning"}."""
+    running = server_info() is not None
+    if not lan.fingerprint():
+        try:
+            lan.ensure_cert()
+        except core.DeskError:
+            pass                      # no openssl: no QR; `serve --mobile` says why
+    conn = connection()
+    found, port, fp = conn["addresses"], conn["port"], conn["fp"]
+    hosts = found["lan"] + ([found["tailscale"]] if found["tailscale"] else [])
     code = "%06d" % secrets.randbelow(1000000)
     now = datetime.datetime.now().astimezone().replace(microsecond=0)
     exp = (now + datetime.timedelta(seconds=PAIR_TTL)).isoformat()
@@ -152,12 +195,13 @@ def pair_start(host=None, port=None):
         d.update({"code": code, "createdAt": now.isoformat(), "expiresAt": exp})
         core.write_atomic(pairing_path(), d)
     name = mac_name()
-    return {"code": code, "expiresAt": exp, "host": host, "port": port, "name": name,
-            "url": pair_url(host, port, code, name) if host else "", "serverRunning": info is not None}
+    url = pair_url(port, code, name, found["lan"], found["tailscale"], fp) if hosts and fp else ""
+    return {"code": code, "expiresAt": exp, "host": hosts[0] if hosts else "", "port": port, "lan": found["lan"],
+            "tailscale": found["tailscale"], "fp": fp, "name": name, "url": url, "serverRunning": running}
 
 
 def pair(code, device_name, platform):
-    """POST /api/mobile/pair → {"deviceToken", "deviceId", "macName", "profile"}."""
+    """POST /api/mobile/pair → {"deviceToken", "deviceId", "macName", "profile", "port", "fp", "addresses"}."""
     code = str(code or "").strip()
     now = datetime.datetime.now().astimezone()
     with core.locked():
@@ -194,8 +238,8 @@ def pair(code, device_name, platform):
         devs = devices()
         devs.append(dev)
         _devices_save(devs)
-    return {"deviceToken": token, "deviceId": dev["id"], "macName": mac_name(),
-            "profile": core.profile_name(core.load_config())}
+    return dict(connection(), deviceToken=token, deviceId=dev["id"], macName=mac_name(),
+                profile=core.profile_name(core.load_config()))
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -805,7 +849,8 @@ def home(c=None):
                 for i in _safe(core.content_upcoming)] if prof == "marketing" else []
     links = [{"id": "link-%s" % l.get("id"), "label": str(l.get("title") or l.get("url") or ""),
               "url": str(l.get("url") or "")} for l in _safe(core.links_read)] if "links" in avail else []
-    return {"mac": {"name": mac_name(), "connected": True}, "profile": prof, "pmTarget": pm_target(c),
+    return {"mac": {"name": mac_name(), "connected": True}, "connection": connection(), "profile": prof,
+            "pmTarget": pm_target(c),
             "actions": actions(c), "running": running, "tasksSummary": summary, "tools": tools(c),
             "palette": palette, "kpi": kpi, "channels": channels, "links": links}
 
