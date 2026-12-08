@@ -356,6 +356,13 @@ class DataTest(MobileServerTest):
 
     def test_pm_permission_action(self):
         self.hook_question("Claude needs your permission to use Bash", "permission_prompt")
+        # A PM session used more recently: the answer must not go there.
+        core.hook(json.dumps({"hook_event_name": "UserPromptSubmit", "session_id": "s2"}),
+                  env={"DESKWIDGETS_ROLE": "pm", "TMUX_PANE": "%8"}, cwd=self.home)
+        # Same result with and without herdr on this machine (CI has none): herdr cannot be asked about any pane.
+        real_exe = core.herdr_exe
+        core.herdr_exe = lambda c=None: None
+        self.addCleanup(setattr, core, "herdr_exe", real_exe)
         a = self.m("GET", "/home")[1]["actions"][0]
         self.assertEqual((a["kind"], a["title"]), ("pmQuestion", "Claude needs your permission to use Bash"))
         self.assertTrue(a["id"].startswith("dlg-"))
@@ -366,6 +373,7 @@ class DataTest(MobileServerTest):
         st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "allow"})
         self.assertEqual((st, r["sent"], r["pane"]), (200, "allow", "%7"))
         self.assertIn("send-keys -t %7 Enter", self.dry_log())              # the pane that asked
+        self.assertNotIn("herdr", self.dry_log())                           # on its own backend (tmux)
         self.assertEqual(self.m("GET", "/home")[1]["actions"], [])
         st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "allow"})
         self.assertEqual((st, r["error"]), (409, "gone"))

@@ -2653,7 +2653,10 @@ def _hook_dialog_from(obj, can_send_keys, pending=0):
         return None
     msg = obj.get("message") or ""
     where = os.path.basename(str(obj.get("cwd") or "").rstrip("/\\")) or None
-    extra = {"pane": obj.get("pane") or None, "tab": obj.get("tab") or None, "pending": pending}
+    # paneBackend must travel with the pane: hook_origin() takes a missing one as herdr, so a tmux popup would be
+    # answered through herdr, or in another session when herdr says it has no such pane.
+    extra = {"pane": obj.get("pane") or None, "paneBackend": obj.get("paneBackend") or None,
+             "tab": obj.get("tab") or None, "pending": pending}
     if not hook_is_permission(obj):
         return None             # idle_prompt and other notifications never pop up (older files may still hold one)
     return dict({"id": obj["id"], "kind": "permission", "title": where, "question": msg or None,
