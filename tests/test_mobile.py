@@ -70,7 +70,8 @@ class PairingTest(MobileServerTest):
         st, r, _ = self.request("POST", "/api/mobile/pair", {"code": p["code"], "deviceName": "Pixel", "platform": "Android"},
                                 token=False)
         self.assertEqual(st, 200)
-        self.assertEqual(sorted(r), ["addresses", "deviceId", "deviceToken", "fp", "macName", "port", "profile"])
+        self.assertEqual(sorted(r), ["addresses", "deviceId", "deviceToken", "fp", "macName", "port", "profile",
+                                     "relay"])
         self.assertEqual((r["fp"], r["port"]), (fp, 47823))
         self.assertEqual(r["addresses"], {"lan": ["192.168.7.20"], "tailscale": "100.101.102.103"})
         self.assertEqual(r["profile"], "developer")

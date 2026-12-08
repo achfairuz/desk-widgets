@@ -35,6 +35,7 @@ final class AgoraRelayTransport: NSObject, RelayTransport, AgoraRtmClientDelegat
         let log = AgoraRtmLogConfig()
         log.level = AgoraRtmLogLevel.none       // log SDK mati: isinya bisa memuat App ID
         config.logConfig = log
+        config.callbackQueue = .main
         onState?("connecting", "")
         do {
             let c = try AgoraRtmClientKit(config, delegate: self)
@@ -188,7 +189,7 @@ final class RelayService {
         let e = RelayEngine(
             devices: { RelayWire.deviceKeys(devicesURL) },
             forward: RelayEngine.httpForward(port: { MobilePair.serverInfo()?.port }),
-            publish: { [weak t] user, message in t?.publish(to: user, message: message) },
+            publish: { [weak t] user, message in DispatchQueue.main.async { t?.publish(to: user, message: message) } },
             seenURL: DataFile.url("relay-seen.json"))
         engine = e
         t.onMessage = { [weak self] from, text in
