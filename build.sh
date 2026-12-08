@@ -4,8 +4,9 @@
 #   ./build.sh --install    build + copy to $DESKWIDGETS_APP_DIR (default /Applications), restarting the app
 # Bundle id: $DESKWIDGETS_BUNDLE_ID, else the id of an already-installed DeskWidgets.app (keeps its
 # permissions + settings), else io.github.deskwidgets.DeskWidgets.
-# Agora Signaling SDK (the phone relay) is linked only when ./fetch-agora-sdk.sh put it in vendor/agora
-# (or $DESKWIDGETS_AGORA_SDK); without it the build is the same app with the relay unavailable.
+# The Agora SDKs (Signaling: the phone relay; RTC: the PM voice of "Ngobrol") are linked only when
+# ./fetch-agora-sdk.sh put them in vendor/agora (or $DESKWIDGETS_AGORA_SDK); without them the build is the same app
+# with those features unavailable.
 set -euo pipefail
 cd "$(dirname "$0")"
 APP=build/DeskWidgets.app
@@ -26,24 +27,44 @@ ARCH="$(uname -m)"; [[ "$ARCH" == "arm64" || "$ARCH" == "x86_64" ]] || ARCH=arm6
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 SDK_DIR="${DESKWIDGETS_AGORA_SDK:-vendor/agora}"
-RTM="$SDK_DIR/AgoraRtmKit.xcframework/macos-arm64_x86_64"
-AOSL="$SDK_DIR/aosl.xcframework/macos-arm64_x86_64"
-RELAY_FLAGS=()
-if [[ -d "$RTM/AgoraRtmKit.framework" && -d "$AOSL/aosl.framework" ]]; then
-  RELAY_FLAGS=(-F "$RTM" -F "$AOSL" -framework AgoraRtmKit -framework aosl
-               -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
+slice() { echo "$SDK_DIR/$1.xcframework/macos-arm64_x86_64"; }
+has() { [[ -d "$(slice "$1")/$1.framework" ]]; }
+SDK_FLAGS=()
+FRAMEWORKS=()
+use() { local f; for f in "$@"; do SDK_FLAGS+=(-F "$(slice "$f")"); FRAMEWORKS+=("$f"); done; }
+RELAY=no
+VOICE=no
+if has aosl && has AgoraRtmKit; then
+  RELAY=yes
+  use AgoraRtmKit
+  SDK_FLAGS+=(-framework AgoraRtmKit)
+fi
+if has aosl && has AgoraRtcKit && has Agorafdkaac && has Agoraffmpeg && has AgoraSoundTouch && has video_dec; then
+  VOICE=yes
+  use AgoraRtcKit Agorafdkaac Agoraffmpeg AgoraSoundTouch video_dec
+  SDK_FLAGS+=(-framework AgoraRtcKit)
+fi
+if [[ $RELAY == yes || $VOICE == yes ]]; then
+  use aosl
+  SDK_FLAGS+=(-framework aosl -Xlinker -rpath -Xlinker @executable_path/../Frameworks)
 fi
 xcrun swiftc -O -swift-version 5 -target "$ARCH-apple-macosx14.0" \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)" ${RELAY_FLAGS[@]+"${RELAY_FLAGS[@]}"} \
+  -sdk "$(xcrun --show-sdk-path --sdk macosx)" ${SDK_FLAGS[@]+"${SDK_FLAGS[@]}"} \
   -o "$APP/Contents/MacOS/DeskWidgets" Sources/*.swift
-if [[ ${#RELAY_FLAGS[@]} -gt 0 ]]; then
+if [[ ${#FRAMEWORKS[@]} -gt 0 ]]; then
   mkdir -p "$APP/Contents/Frameworks"
-  cp -R "$RTM/AgoraRtmKit.framework" "$AOSL/aosl.framework" "$APP/Contents/Frameworks/"
-  codesign --force --sign - --timestamp=none "$APP/Contents/Frameworks/aosl.framework"
-  codesign --force --sign - --timestamp=none "$APP/Contents/Frameworks/AgoraRtmKit.framework"
+  for f in "${FRAMEWORKS[@]}"; do cp -R "$(slice "$f")/$f.framework" "$APP/Contents/Frameworks/"; done
+  for f in "${FRAMEWORKS[@]}"; do codesign --force --sign - --timestamp=none "$APP/Contents/Frameworks/$f.framework"; done
+fi
+if [[ $RELAY == yes ]]; then
   echo "Relay: Agora Signaling SDK included"
 else
-  echo "Relay: Agora SDK not found in $SDK_DIR; built without the phone relay"
+  echo "Relay: Agora Signaling SDK not found in $SDK_DIR; built without the phone relay"
+fi
+if [[ $VOICE == yes ]]; then
+  echo "Ngobrol: Agora RTC SDK included"
+else
+  echo "Ngobrol: Agora RTC SDK not found in $SDK_DIR; built without the PM voice"
 fi
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier $BUNDLE_ID" "$APP/Contents/Info.plist"

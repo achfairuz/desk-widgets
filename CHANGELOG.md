@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+### Ngobrol: a spoken conversation with the PM from the phone
+
+- `POST /api/mobile/voice/call` (+ `heartbeat`, `interrupt`, `end`): the phone and the Mac app join one Agora RTC
+  channel; the app joins as the "PM voice" bot (uid 90) and publishes only audio made with `say`. Speech to text is
+  the existing Agora Real-Time STT. See "Ngobrol" in `docs/mobile-api.md`.
+- A `via: "voice"` message during a call reaches the PM tagged `[HP · suara]`; every new `deskctl reply` (or related
+  `notify`) is cleaned of markdown, code and URLs and said once. `pmSpeaking` start/end goes to the phone on the RTC
+  data stream (and the event stream).
+- Calls end at `voice.call.maxMinutes` (15) or after 60 s without a heartbeat. New settings `voice.tts.voice`
+  (Damayanti), `voice.tts.rate`, `voice.call.filler`.
+- `./fetch-agora-sdk.sh` also downloads the Agora RTC SDK 4.6.4; without it the build works and calls are
+  unavailable (`noSDK`). `--selftest voice`.
+- **Changed:** Real-Time STT's 300 free minutes are one-time, not monthly. `voice-usage.json` now keeps a running
+  total (old months are added up), RTC minutes per month; `usage.resetAt` is `null`.
+
 ### MCP hub: one list of MCP servers for every AI tool
 
 - `deskctl mcp list|add|remove|enable|disable|sync|status|import|path`: servers are kept in `mcp.json` (secret values
@@ -36,7 +51,7 @@
   "Yes" is the highlighted option.
 - Voice: `GET /api/mobile/voice/config` picks `agora` or `device`. With `agora.appId` in config.json and
   `agora-secrets.json` (mode 600: `appCertificate`, `customerId`, `customerSecret`) the Mac issues a short-lived RTC
-  token (AccessToken2, stdlib) and starts an Agora Real-Time STT agent over REST; usage is logged per month in
+  token (AccessToken2, stdlib) and starts an Agora Real-Time STT agent over REST; usage is logged in
   `voice-usage.json`. Not configured, low quota (`agora.freeMinutes` 300, `agora.switchAtRemaining` 30) or an Agora
   error → `device` (the phone's own speech recognition). `deskctl mobile voice` shows the current mode.
 

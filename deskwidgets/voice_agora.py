@@ -1,4 +1,4 @@
-"""Voice for DeskWidgets Mobile: Agora RTC token + Real-Time Speech-to-Text session, with a monthly usage log.
+"""Voice for DeskWidgets Mobile: Agora RTC token + Real-Time Speech-to-Text session, with a usage log.
 
 The phone joins an Agora RTC channel and publishes its microphone; Agora's Real-Time STT agent joins the same channel
 and sends the transcript back to the phone as RTC data-stream messages. The Mac is never reachable from the internet:
@@ -7,7 +7,11 @@ it only makes outgoing HTTPS calls to api.agora.io and hands the phone a short-l
     config.json            agora.appId, agora.enabled (default true), agora.freeMinutes (300),
                            agora.switchAtRemaining (30), agora.language ("id-ID"), agora.sttProtocol ("protobuf"|"json")
     agora-secrets.json     {"appCertificate", "customerId", "customerSecret"}   (mode 600, never sent to the phone)
-    voice-usage.json       {"months": {"2026-12": {"seconds", "sessions"}}, "open": {id: {...}}, "lastError": {...}}
+    voice-usage.json       {"version": 2, "stt": {"seconds", "sessions"}, "rtc": {"2026-12": {"seconds", "sessions"}},
+                            "open": {id: {...}}, "lastError": {...}}
+
+The free 300 minutes of Real-Time STT are given once per company, so `stt` is a running total that is never reset;
+the free RTC audio minutes are per month, so `rtc` is kept per month (one minute per participant).
 
 Mode "device" (speech recognition of the phone itself) is used when Agora is not configured, when the remaining
 quota is below switchAtRemaining, or for ERROR_COOLDOWN seconds after Agora refused a token / REST call.
@@ -30,7 +34,8 @@ import zlib
 
 from . import backends, core
 
-DEFAULT_FREE_MINUTES = 300     # Real-Time STT: only 300 minutes are free (RTC audio has its own quota)
+DEFAULT_FREE_MINUTES = 300     # Real-Time STT: 300 minutes free ONCE per company (not per month)
+RTC_FREE_MINUTES = 10000       # RTC: free participant minutes per month (shown only, never blocks)
 DEFAULT_SWITCH_AT = 30
 DEFAULT_LANGUAGE = "id-ID"
 TOKEN_TTL = 600            # seconds: one voice session is short (push to talk)
@@ -202,46 +207,96 @@ def _month(dt=None):
     return (dt or datetime.datetime.now()).strftime("%Y-%m")
 
 
+def _counter(v):
+    v = v if isinstance(v, dict) else {}
+    return {"seconds": float(v.get("seconds") or 0), "sessions": int(v.get("sessions") or 0)}
+
+
 def _usage_load():
+    """voice-usage.json, migrated from the monthly format: every old month is added to the STT total (and is that
+    month's RTC time). Also catches what an older server still running writes after the migration."""
     d = core.load_or(usage_path(), {})
     if not isinstance(d, dict):
         d = {}
-    if not isinstance(d.get("months"), dict):
-        d["months"] = {}
+    d["version"] = 2
+    d["stt"] = _counter(d.get("stt"))
+    if not isinstance(d.get("rtc"), dict):
+        d["rtc"] = {}
     if not isinstance(d.get("open"), dict):
         d["open"] = {}
+    old = d.pop("months", None)
+    if isinstance(old, dict):
+        for month, v in old.items():
+            c = _counter(v)
+            _add(d["stt"], c["seconds"], c["sessions"])
+            _add(d["rtc"].setdefault(month, _counter(None)), c["seconds"], c["sessions"])
     return d
 
 
-def _add_seconds(d, seconds, month=None):
-    m = d["months"].setdefault(month or _month(), {"seconds": 0, "sessions": 0})
-    m["seconds"] = round(float(m.get("seconds") or 0) + max(0.0, float(seconds)), 1)
-    m["sessions"] = int(m.get("sessions") or 0) + 1
+def _add(counter, seconds, sessions=1):
+    counter["seconds"] = round(float(counter.get("seconds") or 0) + max(0.0, float(seconds)), 1)
+    counter["sessions"] = int(counter.get("sessions") or 0) + sessions
+
+
+def _count(d, entry, seconds):
+    """Add one finished session: STT total, plus RTC minutes of every participant (`rtcUsers`)."""
+    _add(d["stt"], seconds)
+    month = entry.get("month") or _month()
+    users = entry.get("rtcUsers") or 1
+    _add(d["rtc"].setdefault(month, _counter(None)), seconds * users)
 
 
 def _sweep(d, now=None):
-    """Close sessions that were never ended: counted with their age, at most SESSION_MAX_SEC. True if changed."""
+    """Close sessions that were never ended: counted with their longest possible length. True if changed."""
     now = now or time.time()
+
+    def limit(s):
+        return float(s.get("maxSec") or SESSION_MAX_SEC)
     stale = [k for k, s in d["open"].items()
-             if not isinstance(s, dict) or now - float(s.get("startedTs") or 0) > SESSION_MAX_SEC]
+             if not isinstance(s, dict) or now - float(s.get("startedTs") or 0) > limit(s) + float(s.get("graceSec") or 0)]
     for k in stale:
         s = d["open"].pop(k)
         if isinstance(s, dict):
-            _add_seconds(d, SESSION_MAX_SEC, s.get("month"))
+            _count(d, s, limit(s))
     return bool(stale)
+
+
+def open_session(sid, agent, channel, device, **extra):
+    """Remember a running STT agent until `close_session` (or the sweep) counts it."""
+    now = time.time()
+    with core.locked():
+        u = _usage_load()
+        _sweep(u, now)
+        u["open"][sid] = dict({"startedTs": now, "at": core.now_iso(), "month": _month(), "agent": agent,
+                               "channel": channel, "device": device}, **extra)
+        core.write_atomic(usage_path(), u)
+
+
+def close_session(sid, seconds_of):
+    """Remove an open session and count `seconds_of(entry)` seconds. Returns (entry, seconds) or (None, 0)."""
+    with core.locked():
+        u = _usage_load()
+        s = u["open"].pop(sid, None)
+        if not isinstance(s, dict):
+            return None, 0.0
+        used = max(0.0, float(seconds_of(s)))
+        _count(u, s, used)
+        core.write_atomic(usage_path(), u)
+    return s, used
 
 
 def usage(c=None, now=None):
     s = settings(c)
     with core.locked():
+        raw = core.load_or(usage_path(), None)
         d = _usage_load()
-        if _sweep(d):
+        if _sweep(d) or (isinstance(raw, dict) and "months" in raw):
             core.write_atomic(usage_path(), d)
-    today = now or datetime.datetime.now()
-    sec = float((d["months"].get(_month(today)) or {}).get("seconds") or 0)
-    first_next = (today.replace(day=1, hour=0, minute=0, second=0, microsecond=0) + datetime.timedelta(days=32)).replace(day=1)
-    return {"usedMinutes": round(sec / 60.0, 1), "freeMinutes": s["freeMinutes"],
-            "switchAtRemaining": s["switchAtRemaining"], "resetAt": first_next.astimezone().isoformat()}
+    month = _month(now)
+    rtc = _counter(d["rtc"].get(month))
+    return {"usedMinutes": round(d["stt"]["seconds"] / 60.0, 1), "freeMinutes": s["freeMinutes"],
+            "switchAtRemaining": s["switchAtRemaining"], "scope": "total", "resetAt": None,
+            "rtc": {"month": month, "usedMinutes": round(rtc["seconds"] / 60.0, 1), "freeMinutes": RTC_FREE_MINUTES}}
 
 
 def _last_error(d=None):
@@ -315,6 +370,45 @@ def _rest(method, url, body, sec):
     return HTTP(method, url, body, "%s:%s" % (sec["customerId"], sec["customerSecret"]))
 
 
+def new_uids():
+    """(phone uid, STT bot uid): the bot is 100..999, never equal to the phone's uid (>= 1000)."""
+    return secrets.randbelow(2000000000) + 1000, secrets.randbelow(900) + 100
+
+
+def start_stt(s, sec, channel, uid, bot, idle=STT_IDLE_SEC, ttl=TOKEN_TTL):
+    """Start Agora's STT agent in `channel`, listening to `uid` only. Returns the agent id; raises DeskError (and
+    remembers the error, so the phone uses its own speech recognition for a while)."""
+    try:
+        bot_token = build_rtc_token(s["appId"], sec["appCertificate"], channel, bot, ttl)
+    except core.DeskError as e:
+        _set_error(e.message)
+        raise
+    body = {"languages": [s["language"]], "name": channel, "maxIdleTime": idle,
+            "rtcConfig": {"channelName": channel, "pubBotUid": str(bot), "pubBotToken": bot_token,
+                          "subscribeAudioUids": [str(uid)], "enableJsonProtocol": s["sttProtocol"] == "json"}}
+    status, resp = _rest("POST", "%s/%s/join" % (API_BASE, s["appId"]), body, sec)
+    agent = resp.get("agent_id") if isinstance(resp, dict) else None
+    if status != 200 or not agent:
+        msg = "Agora STT menolak (HTTP %s): %s" % (status, json.dumps(resp, ensure_ascii=False)[:200])
+        _set_error(msg)
+        raise core.DeskError(msg)
+    return agent
+
+
+def stop_stt(agent, c=None):
+    """True/False = the agent left or not; None = nothing to call. Not stopped: Agora ends the agent itself once
+    the channel is idle."""
+    ok, s, sec, _ = configured(c)
+    if not ok or not agent:
+        return None
+    status, _ = _rest("POST", "%s/%s/agents/%s/leave" % (API_BASE, s["appId"], agent), None, sec)
+    return status == 200
+
+
+def expires_at(ts):
+    return core.utc_iso(datetime.datetime.fromtimestamp(ts, datetime.timezone.utc))
+
+
 def start_session(device_id="", c=None):
     """POST /api/mobile/voice/session. Agora: token for the phone + a running STT agent; else {"mode": "device"}."""
     d = decide(c)
@@ -323,52 +417,34 @@ def start_session(device_id="", c=None):
     _, s, sec, _ = configured(c)
     sid = secrets.token_hex(8)
     channel = "dw-" + sid
-    uid = secrets.randbelow(2000000000) + 1000
-    bot = secrets.randbelow(900) + 100          # 100..999: never equal to the phone's uid (>= 1000)
+    uid, bot = new_uids()
     try:
         token = build_rtc_token(s["appId"], sec["appCertificate"], channel, uid)
-        bot_token = build_rtc_token(s["appId"], sec["appCertificate"], channel, bot)
+        agent = start_stt(s, sec, channel, uid, bot)
     except core.DeskError as e:
         _set_error(e.message)
         return {"mode": "device", "reason": "error", "detail": e.message}
-    body = {"languages": [s["language"]], "name": channel, "maxIdleTime": STT_IDLE_SEC,
-            "rtcConfig": {"channelName": channel, "pubBotUid": str(bot), "pubBotToken": bot_token,
-                          "subscribeAudioUids": [str(uid)], "enableJsonProtocol": s["sttProtocol"] == "json"}}
-    status, resp = _rest("POST", "%s/%s/join" % (API_BASE, s["appId"]), body, sec)
-    agent = resp.get("agent_id") if isinstance(resp, dict) else None
-    if status != 200 or not agent:
-        msg = "Agora STT menolak (HTTP %s): %s" % (status, json.dumps(resp, ensure_ascii=False)[:200])
-        _set_error(msg)
-        return {"mode": "device", "reason": "error", "detail": msg}
     now = time.time()
-    with core.locked():
-        u = _usage_load()
-        _sweep(u, now)
-        u["open"][sid] = {"startedTs": now, "at": core.now_iso(), "month": _month(), "agent": agent,
-                          "channel": channel, "device": device_id}
-        core.write_atomic(usage_path(), u)
+    open_session(sid, agent, channel, device_id)
     return {"mode": "agora", "sessionId": sid, "appId": s["appId"], "channel": channel, "token": token, "uid": uid,
-            "expiresAt": core.utc_iso(datetime.datetime.fromtimestamp(now + TOKEN_TTL, datetime.timezone.utc)),
+            "expiresAt": expires_at(now + TOKEN_TTL),
             "stt": {"botUid": bot, "language": s["language"], "protocol": s["sttProtocol"], "agentId": agent}}
 
 
 def end_session(sid, seconds=None, c=None):
-    """POST /api/mobile/voice/session/<id>/end: stop the STT agent and add the session to this month's usage.
+    """POST /api/mobile/voice/session/<id>/end: stop the STT agent and add the session to the usage.
     `seconds` from the phone is trusted only up to the session's real age."""
     now = time.time()
-    with core.locked():
-        u = _usage_load()
-        s = u["open"].pop(sid, None)
-        if not isinstance(s, dict):
-            raise core.DeskError("sesi suara tidak dikenal atau sudah ditutup")
+
+    def used(s):
         age = max(0.0, now - float(s.get("startedTs") or now))
-        used = age if not isinstance(seconds, (int, float)) or isinstance(seconds, bool) else max(0.0, min(float(seconds), age + 2))
-        used = min(used, SESSION_MAX_SEC)
-        _add_seconds(u, used, s.get("month"))
-        core.write_atomic(usage_path(), u)
-    ok, st, sec, _ = configured(c)
-    stopped = None
-    if ok and s.get("agent"):
-        status, _ = _rest("POST", "%s/%s/agents/%s/leave" % (API_BASE, st["appId"], s["agent"]), None, sec)
-        stopped = status == 200     # not stopped: Agora ends the agent itself after STT_IDLE_SEC without audio
-    return {"ok": True, "seconds": round(used, 1), "sttStopped": stopped, "usage": usage(c)}
+        given = isinstance(seconds, (int, float)) and not isinstance(seconds, bool)
+        return min(max(0.0, min(float(seconds), age + 2)) if given else age, SESSION_MAX_SEC)
+    with core.locked():
+        entry = _usage_load()["open"].get(sid)
+    call = isinstance(entry, dict) and entry.get("kind") == "call"     # ended with /voice/call/<id>/end
+    s, sec_used = (None, 0.0) if call else close_session(sid, used)
+    if s is None:
+        raise core.DeskError("sesi suara tidak dikenal atau sudah ditutup")
+    stopped = stop_stt(s.get("agent"), c)
+    return {"ok": True, "seconds": round(sec_used, 1), "sttStopped": stopped, "usage": usage(c)}

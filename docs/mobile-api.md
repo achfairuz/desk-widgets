@@ -164,12 +164,135 @@ Tidak ada SSE lewat relay: setelah `event`, atau saat layar dibuka, app mengambi
 
 ## Suara
 
-- `GET /api/mobile/voice/config` → `{"mode": "agora|device", "agoraAvailable": bool, "reason"?: "quota|notConfigured|error", "usage": {"usedMinutes", "freeMinutes": 300, "switchAtRemaining": 30, "resetAt"}}`
+- `GET /api/mobile/voice/config` → `{"mode": "agora|device", "agoraAvailable": bool, "reason"?: "quota|notConfigured|error", "usage": {"usedMinutes", "freeMinutes": 300, "switchAtRemaining": 30, "scope": "total", "resetAt": null, "rtc": {"month", "usedMinutes", "freeMinutes": 10000}}, "call": {…lihat "Ngobrol"}}`
 - `POST /api/mobile/voice/session` → kalau mode agora: `{"appId", "channel", "token", "uid", "expiresAt", …data lain yang dibutuhkan transkripsi}`; kalau tidak: `{"mode": "device", "reason"}`
 - `POST /api/mobile/voice/session/<id>/end` `{seconds}` → catat pemakaian.
 - Kredensial Agora hanya di Mac: `deskctl config set agora.appId …` dan rahasia (`appCertificate`, `customerId`, `customerSecret`) di file `agora-secrets.json` (izin 600), tidak pernah dikirim ke HP kecuali token RTC sementara.
 - Pindah ke mode device otomatis kalau: belum dikonfigurasi, sisa kuota < `switchAtRemaining`, atau Agora menolak (error dari REST/token). App juga pindah ke mode device sendiri kalau sesi Agora gagal tersambung dalam 8 detik.
 - Mode device: STT/TTS bawaan HP (speech_to_text, flutter_tts), bahasa id-ID. Balasan PM yang dibacakan = teks pesan PM (dipotong ±400 karakter, tabel markdown dibuang).
+- `/voice/session` di atas = tekan-untuk-bicara (HP hanya mengirim suara). Untuk percakapan dua arah lihat "Ngobrol".
+
+## Ngobrol (panggilan suara dua arah)
+
+HP dan Mac masuk ke channel **Agora RTC** yang sama. HP publish mikrofon → Agora Real-Time STT → app mengirim kalimat final ke `/pm/send` → PM menjawab dengan `deskctl reply` → Mac mengucapkan jawaban itu (`say`, suara `Damayanti`) dan publish audionya ke channel → HP memutarnya. Mac hanya membuat koneksi keluar. Agora Conversational AI tidak dipakai.
+
+Syarat di Mac: kredensial Agora (sama dengan bagian "Suara"), app DeskWidgets jalan dan dibangun dengan SDK RTC (`./fetch-agora-sdk.sh`, `./build.sh`), dan `deskctl serve --mobile` jalan.
+
+Semua endpoint memakai `Authorization: Bearer <deviceToken>` dan juga bisa lewat relay.
+
+### Ketersediaan
+
+`GET /api/mobile/voice/config` ditambah field `call`:
+
+```json
+{"mode": "agora", "agoraAvailable": true,
+ "usage": {"usedMinutes": 12.5, "freeMinutes": 300, "switchAtRemaining": 30, "scope": "total", "resetAt": null,
+           "rtc": {"month": "2026-12", "usedMinutes": 25.0, "freeMinutes": 10000}},
+ "call": {"available": true, "maxMinutes": 15}}
+```
+
+Tidak tersedia: `"call": {"available": false, "reason": "appNotRunning|noSDK|notConfigured|quota|error", "detail": "…", "maxMinutes": 15}`. Tampilkan tombol "Ngobrol" nonaktif dengan `detail`-nya.
+
+### Mulai
+
+`POST /api/mobile/voice/call` (tanpa badan) → 200:
+
+```json
+{"mode": "agora", "callId": "9f2c4a1b7d3e5f60", "appId": "<32 hex>", "channel": "dwc-9f2c4a1b7d3e5f60",
+ "token": "007…", "uid": 1234567, "expiresAt": "2026-12-08T15:45:00Z", "maxSeconds": 900,
+ "heartbeatSec": 15, "heartbeatTimeoutSec": 60,
+ "stt": {"botUid": 412, "language": "id-ID", "protocol": "protobuf", "agentId": "…"},
+ "voiceBot": {"uid": 90}}
+```
+
+Tidak bisa: 200 `{"mode": "device", "reason": "appNotRunning|noSDK|notConfigured|quota|error", "detail": "…"}`.
+
+- Hanya ada **satu** panggilan; memulai yang baru menutup yang lama (`reason: "replaced"`).
+- `maxSeconds` = `voice.call.maxMinutes` (default 15), dipotong ke sisa kuota STT. `token` berlaku sepanjang itu + 2 menit.
+
+Yang dilakukan app:
+
+1. Join `channel` dengan `uid` + `token` sebagai **host/broadcaster**, publish mikrofon, subscribe audio.
+2. Uid yang ada di channel: `voiceBot.uid` (90, suara PM — satu-satunya audio yang diputar), `stt.botUid` (100–999, hanya mengirim data stream transkripsi; formatnya di "Catatan implementasi sisi Mac").
+3. Bot butuh ±1–2 detik untuk masuk (`onUserJoined(90)`).
+4. Kirim heartbeat tiap `heartbeatSec`.
+
+### Giliran bicara
+
+Kalimat final dari STT → `POST /api/mobile/pm/send`:
+
+```json
+{"text": "status PR yang kemarin gimana?", "via": "voice", "item": "12"}
+```
+
+`item` opsional (kalau panggilan dibuka dari sebuah tugas). Jawabannya seperti biasa, ditambah `"callId": "…"` kalau pesan itu dihitung sebagai giliran panggilan:
+
+```json
+{"id": "3b0e9a1c4d22", "state": "sent", "pane": "w1:p34", "label": "tab widget", "note": "", "callId": "9f2c4a1b7d3e5f60"}
+```
+
+- Hanya `via: "voice"` dari HP pemilik panggilan. PM menerimanya dengan awalan `[HP · suara]` (sesudah awalan widget, mis. `[Widget Audit #12] [HP · suara] …`); `text` di `/pm/messages` tetap tanpa awalan.
+- Setiap kali `pm/send` dipanggil, satu prompt diketik ke terminal PM. **Gabungkan** potongan STT menjadi satu kalimat utuh (kirim setelah hening ±1,5 detik), jangan per potongan.
+- Yang diucapkan: pesan PM **baru** sesudah giliran itu — `deskctl reply`, atau `deskctl notify` dari pane / tugas yang sama — masing-masing **satu kali**. Markdown, tabel, blok kode, URL, dan emoji dibuang; dipotong ±600 karakter dengan "Detail ada di layar." Teks lengkapnya ada di `/pm/messages` (id = `replyTo`).
+- Kalau 3 detik belum ada jawaban, Mac mengucapkan "Sebentar, saya kerjakan." sekali (`kind: "filler"`; matikan: `deskctl config set voice.call.filler false`).
+
+### `pmSpeaking`
+
+Bot mengirim pesan **data stream RTC** (dari uid 90; app: `onStreamMessage`), JSON UTF-8, satu pesan ≤ 1 KB:
+
+```json
+{"t": "pmSpeaking", "state": "start", "id": "u-a1b2c3d4e5f6", "kind": "reply", "replyTo": "a1b2c3d4e5f6",
+ "text": "Ada dua PR yang menunggu review."}
+{"t": "pmSpeaking", "state": "end", "id": "u-a1b2c3d4e5f6", "kind": "reply", "replyTo": "a1b2c3d4e5f6", "interrupted": false}
+```
+
+- `kind`: `reply` atau `filler` (`replyTo` = `""`). `cut: true` = `text` dipotong supaya muat; ambil lengkapnya dari `replyTo`.
+- **Gema:** pada `start`, mute mikrofon (`muteLocalAudioStream(true)`, jangan leave channel) dan tampilkan teksnya; pada `end`, tunggu ±300 ms (jitter buffer) lalu unmute. Kalau `end` tidak datang, unmute setelah 90 detik atau saat bot keluar channel (`onUserOffline(90)`).
+- Di luar ucapan, bot tidak mengirim audio sama sekali; statistik "audio loss/frozen" untuk uid 90 saat itu normal, jangan dianggap gangguan.
+- Cadangan untuk HP yang tersambung langsung: SSE `/api/mobile/events` mengirim `event: pmSpeaking` `{"state": "start|end", "id", "kind", "text", "replyTo", "callId"}`; lewat relay, baca `speaking` di jawaban heartbeat.
+
+### Potong
+
+`POST /api/mobile/voice/call/<callId>/interrupt` → Mac berhenti bicara dan membuang antrean (`pmSpeaking end` dengan `interrupted: true`). Jawabannya sama seperti heartbeat. Unmute mikrofon setelahnya.
+
+### Heartbeat dan status
+
+`POST /api/mobile/voice/call/<callId>/heartbeat` (atau `GET /api/mobile/voice/call/<callId>`, yang tidak memperpanjang apa pun):
+
+```json
+{"ok": true, "callId": "9f2c4a1b7d3e5f60", "state": "active", "remainingSec": 874,
+ "bot": {"state": "joined", "detail": ""}, "speaking": null, "waiting": true}
+```
+
+- `bot.state`: `joining`, `joined`, `error` (alasan di `detail`), `gone` (app Mac mati). `error`/`gone` yang bertahan → tutup panggilan dan beri tahu pengguna.
+- `waiting`: sudah ada giliran yang belum dijawab PM.
+- `speaking`: `null` atau `{"id", "kind", "text", "replyTo", "callId"}`.
+- Sudah selesai: `{"ok": true, "callId": "…", "state": "ended", "reason": "ended|timeout|limit|replaced|serverStopped", "seconds": 312.4}` → keluar channel.
+- Panggilan tidak dikenal atau milik HP lain: 404 `not_found` → keluar channel.
+- Tanpa heartbeat selama **60 detik** Mac menutup sendiri (`timeout`); heartbeat yang terlambat tidak menghidupkannya lagi.
+
+### Selesai
+
+`POST /api/mobile/voice/call/<callId>/end` → bot keluar, STT berhenti, menit dicatat. Aman diulang.
+
+```json
+{"ok": true, "callId": "9f2c4a1b7d3e5f60", "state": "ended", "reason": "ended", "seconds": 312.4,
+ "usage": {"usedMinutes": 17.7, "freeMinutes": 300, "switchAtRemaining": 30, "scope": "total", "resetAt": null,
+           "rtc": {"month": "2026-12", "usedMinutes": 35.4, "freeMinutes": 10000}}}
+```
+
+App memanggilnya saat pengguna menutup, saat app ke latar belakang, atau saat koneksi channel hilang; lalu leave channel. SSE juga mengirim `event: call` `{"callId", "state": "ended", "reason"}` kalau server yang menutup.
+
+### Config Mac
+
+| Kunci | Default | Isi |
+|---|---|---|
+| `voice.tts.voice` | `Damayanti` | nama suara `say -v` |
+| `voice.tts.rate` | 0 (bawaan suara) | kata per menit, 80–400 |
+| `voice.call.maxMinutes` | 15 | 1–60 |
+| `voice.call.filler` | true | "Sebentar, saya kerjakan." |
+
+Format audio bot: PCM 16 kHz mono 16 bit, didorong per 10 ms sebagai custom audio track (Agora yang meng-encode).
 
 ## Catatan implementasi sisi Mac (tambahan 2026-12-06, desk-widgets `feat/mobile-api`)
 
@@ -186,6 +309,6 @@ Bagian ini hanya memperjelas dan menambah field; bentuk di atas tidak berubah. A
 - **Agen.** `name` = nama agen herdr, kalau tidak bernama = label tab. `/agents/<name>/screen` juga menerima id pane; jawabannya `{name, pane, status, text}`, `lines` 1–200.
 - **Timer.** Jawaban: `{state: "idle|running|paused|finished", running, remainingSec, totalSec, label}`. `stop` = reset.
 - **Alat.** Jawaban: `{ok, id, label}`; belum terpasang dan tidak punya versi web → 404 `not_installed`.
-- **Events.** Baris pertama `event: hello`. `home` membawa `{"topics": [...]}`, `pm` membawa `{}`, `action` membawa `{id, kind, title, agent?}`, `ping` tiap 15 detik.
+- **Events.** Baris pertama `event: hello`. `home` membawa `{"topics": [...]}`, `pm` membawa `{}`, `action` membawa `{id, kind, title, agent?}`, `pmSpeaking` dan `call` (lihat "Ngobrol"), `ping` tiap 15 detik.
 - **Suara, mode agora.** `voice/config` dan `voice/session` (mode device) ditambah `detail` (teks penjelas). `POST /voice/session` mode agora → `{"mode": "agora", "sessionId", "appId", "channel", "token", "uid", "expiresAt", "stt": {"botUid", "language": "id-ID", "protocol": "protobuf|json", "agentId"}}`. Token berlaku 10 menit (join + publish audio + data stream). App: gabung ke `channel` sebagai host dengan `uid` + `token`, publish mikrofon, lalu baca hasil transkripsi dari pesan data stream yang dikirim `stt.botUid` (Agora Real-Time STT). Protokol `protobuf` (default) memakai `SttMessage.proto` Agora: `message Text { int64 uid = 4; int64 time = 6; repeated Word words = 10; int32 duration_ms = 12; string data_type = 13; repeated Translation trans = 14; string culture = 15; int64 text_ts = 16; int64 sentence_id = 19; }` dan `message Word { string text = 1; bool is_final = 4; }`; satu pesan bisa berisi beberapa potongan. Teks final dikirim ke Mac lewat `POST /pm/send` dengan `via: "voice"`. Sesudahnya panggil `POST /voice/session/<sessionId>/end` `{seconds}` → `{ok, seconds, sttStopped, usage}`; sesi yang tidak ditutup dihitung 10 menit.
-- **Kuota.** `usage.freeMinutes` dan `switchAtRemaining` diambil dari config Mac (`agora.freeMinutes`, `agora.switchAtRemaining`), jadi app harus memakai nilai dari server, bukan angka tetap. Default: `freeMinutes` 300 dan `switchAtRemaining` 30, karena gratisnya Agora Real-Time STT hanya 300 menit. Setelah Agora menolak, server tetap di mode device selama 10 menit (`reason: "error"`).
+- **Kuota.** 300 menit gratis Agora Real-Time STT adalah jatah **sekali per perusahaan**, bukan per bulan: `usage.usedMinutes` adalah total sejak awal, `scope` = `"total"`, `resetAt` = `null` (jangan tampilkan "reset tanggal …" atau "bulan ini"). `usage.rtc` = menit peserta RTC bulan ini (gratis 10.000/bulan; hanya informasi, tidak membatasi). `freeMinutes` dan `switchAtRemaining` diambil dari config Mac (`agora.freeMinutes` 300, `agora.switchAtRemaining` 30), jadi app memakai nilai dari server. Setelah Agora menolak, server tetap di mode device selama 10 menit (`reason: "error"`).

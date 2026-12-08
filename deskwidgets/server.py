@@ -46,7 +46,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit, unquote
 
-from . import VERSION, agents, backends, conflicts, core, lan, mobile, voice_agora
+from . import VERSION, agents, backends, conflicts, core, lan, mobile, voice_agora, voice_call
 
 DEFAULT_PORT = 47823
 WEB_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "web")
@@ -213,6 +213,7 @@ class Hub(object):
         "schedule": ("schedule.json",), "agents": ("agent-attention.json",),
         # DeskWidgets Mobile: messages sent from the phone, and the data of the profile widgets shown on its home.
         "mobilepm": ("mobile-pm.json",),
+        "voicebot": ("voice-bot.json",),     # Ngobrol: what the PM voice bot of the macOS app is saying
         "tools": ("links.json", "kpi.json", "palette.json", "design-tools.json", "content-plan.json"),
     }
 
@@ -227,6 +228,8 @@ class Hub(object):
         self.clients = []
         self.mobile_clients = []
         self.known_perms = set()
+        self.speaking = None              # utterance id the phones were last told about
+        self.call_lock = threading.Lock()
         mobile.new_permission_actions(self.known_perms)     # prompts already open are not news
         self.lock = threading.Lock()
         self.stopped = threading.Event()
@@ -338,7 +341,24 @@ class Hub(object):
             self._agents_changed()
             for ev, d in mobile.new_permission_actions(self.known_perms):
                 self.broadcast_mobile(ev, d)
+        if "voicebot" in changed:
+            self._speaking_changed()
         self._timer_check()
+
+    def _speaking_changed(self):
+        """`pmSpeaking` for phones on the event stream (a phone in the call also gets it on the RTC data stream)."""
+        bot = voice_call.bot_info() or {}
+        now = bot.get("speaking") if isinstance(bot.get("speaking"), dict) else None
+        before, self.speaking = self.speaking, now
+        if before and (not now or now.get("id") != before.get("id")):
+            self.broadcast_mobile("pmSpeaking", dict(before, state="end"))
+        if now and (not before or now.get("id") != before.get("id")):
+            self.broadcast_mobile("pmSpeaking", dict(now, state="start"))
+
+    def _voice_tick(self):
+        ended = voice_call.tick()
+        if ended:
+            self.broadcast_mobile("call", {"callId": ended["callId"], "state": "ended", "reason": ended["reason"]})
 
     def _os_level(self):
         # On macOS the app posts its own notifications while it runs.
@@ -429,6 +449,7 @@ class Hub(object):
         while not self.stopped.wait(self.interval):
             try:
                 self._scan()
+                self._voice_tick()
                 if time.time() - last_cleanup > 3600:
                     last_cleanup = time.time()
                     core.images_cleanup()
@@ -988,7 +1009,8 @@ class Handler(BaseHTTPRequestHandler):
             b = self._json_body()
             return self._json(mobile.timer(str(b.get("action") or ""), b.get("minutes"), b.get("label")))
         if route == ("GET", "/voice/config"):
-            return self._json(voice_agora.decide())
+            d = voice_agora.decide()
+            return self._json(dict(d, call=voice_call.availability(decision=d)))
         if route == ("POST", "/voice/session"):
             self._body()
             return self._json(voice_agora.start_session(dev["id"]))
@@ -998,6 +1020,22 @@ class Handler(BaseHTTPRequestHandler):
             b = self._json_body() if ctype == "application/json" else (self._body() and {})
             try:
                 return self._json(voice_agora.end_session(m.group(1), (b or {}).get("seconds")))
+            except core.DeskError as e:
+                raise mobile.ApiError(404, "not_found", e.message)
+        if route == ("POST", "/voice/call"):
+            self._body()
+            return self._json(voice_call.start(dev["id"]))
+        m = re.fullmatch(r"/voice/call/([a-f0-9]{1,40})(?:/(end|heartbeat|interrupt))?", p)
+        if m and method == ("POST" if m.group(2) else "GET"):
+            cid, action = m.groups()
+            if action:
+                self._body()
+            try:
+                if action == "end":
+                    r = voice_call.end(cid, "ended", dev["id"])
+                    return self._json(dict(r, usage=voice_agora.usage()))
+                fn = {"heartbeat": voice_call.heartbeat, "interrupt": voice_call.interrupt, None: voice_call.get}[action]
+                return self._json(fn(cid, dev["id"]))
             except core.DeskError as e:
                 raise mobile.ApiError(404, "not_found", e.message)
         raise mobile.ApiError(404, "not_found", "Endpoint tidak ada.")
@@ -1202,6 +1240,7 @@ def main(argv=None):
     except KeyboardInterrupt:
         pass
     hub.stop()
+    voice_call.shutdown()          # no call is left running (and counting) without a server
     if network:
         network.stop()
     srv.stop()

@@ -172,7 +172,7 @@ USAGE = """Pakai:
   deskctl config set relay.appId <id>     relay untuk di luar Wi-Fi (proyek Agora khusus, tanpa App Certificate)
   deskctl mobile devices [--json]         HP yang tersambung
   deskctl mobile revoke <id|nama>         cabut akses satu HP
-  deskctl mobile voice [--json]           mode suara sekarang (agora/device) + pemakaian menit bulan ini
+  deskctl mobile voice [--json]           mode suara (agora/device), status ngobrol, pemakaian menit (total + RTC)
   deskctl version                         versi deskctl
 """
 
@@ -970,7 +970,7 @@ def _watch_agents(o, args):
 
 
 def _mobile(o, args):
-    from . import mobile, qr, voice_agora
+    from . import mobile, qr, voice_agora, voice_call
     args, as_json = _json_flag(args)
     sub = args[0] if args else ""
     if sub == "pair" and len(args) == 1:
@@ -1027,13 +1027,27 @@ def _mobile(o, args):
                                      (" (App ID %s)" % relay["appId"]) if relay["configured"] else ""))
     elif sub == "voice" and len(args) == 1:
         d = voice_agora.decide()
+        a, call, s = voice_call.availability(decision=d), voice_call.active(), voice_call.settings()
         if as_json:
-            o.print(json.dumps(d, ensure_ascii=False, indent=2))
+            o.print(json.dumps(dict(d, call=dict(a, active=voice_call.status(call) if call else None, voice=s["voice"],
+                                                 rate=s["rate"])), ensure_ascii=False, indent=2))
             return
         u = d["usage"]
         o.print("mode suara : %s%s" % (d["mode"], (" (%s: %s)" % (d.get("reason"), d.get("detail"))) if d.get("reason") else ""))
-        o.print("pemakaian  : %s dari %s menit bulan ini (pindah ke device saat sisa < %s; reset %s)" % (
-            u["usedMinutes"], u["freeMinutes"], u["switchAtRemaining"], u["resetAt"][:10]))
+        if call:
+            v = voice_call.status(call)
+            o.print("ngobrol    : sedang berlangsung, sisa %d:%02d, bot %s%s" % (
+                v["remainingSec"] // 60, v["remainingSec"] % 60, v["bot"]["state"],
+                (" (%s)" % v["bot"]["detail"]) if v["bot"]["detail"] else ""))
+        elif a["available"]:
+            o.print("ngobrol    : siap (maks %g menit)" % a["maxMinutes"])
+        else:
+            o.print("ngobrol    : nonaktif (%s: %s)" % (a.get("reason"), a.get("detail")))
+        o.print("suara PM   : %s%s" % (s["voice"], (", %d kata/menit" % s["rate"]) if s["rate"] else ""))
+        o.print("STT        : %s dari %s menit (jatah sekali, total; pindah ke device saat sisa < %s)" % (
+            u["usedMinutes"], u["freeMinutes"], u["switchAtRemaining"]))
+        o.print("RTC        : %s dari %s menit bulan %s" % (
+            u["rtc"]["usedMinutes"], u["rtc"]["freeMinutes"], u["rtc"]["month"]))
     else:
         usage_exit(o, "pakai: deskctl mobile pair [--json] | status [--json] | devices [--json] | revoke <id|nama>"
                       " | voice [--json]")

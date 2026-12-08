@@ -167,6 +167,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         enableLoginItemOnFirstRun()
         handleSIGTERM()
         RelayService.shared.start()      // diam kalau relay.appId kosong (RelayService.swift)
+        VoiceCallService.shared.start()  // diam sampai HP memulai panggilan (VoiceBot.swift)
 
         if let i = args.firstIndex(of: "--debug-timer"), i + 1 < args.count, let secs = Double(args[i + 1]) {
             timer.set(seconds: secs)
@@ -199,6 +200,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         notes.flush()
         emulator?.shutdown()
         RelayService.shared.stop()
+        VoiceCallService.shared.stop()
     }
 
     /// SIGTERM (mis. `pkill` dari build.sh) → keluar normal supaya proses adb anak ikut dihentikan.

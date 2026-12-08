@@ -31,7 +31,7 @@ import time
 import uuid
 from urllib.parse import quote
 
-from . import agents, backends, core, lan
+from . import agents, backends, core, lan, voice_call
 
 DEFAULT_PORT = 47823
 PAIR_TTL = 5 * 60
@@ -586,7 +586,8 @@ def pm_target(c=None):
 
 def pm_send(text, via="text", target=None, device=None, c=None, item=None):
     """POST /api/mobile/pm/send: forwarded exactly like the Prompt widget (same routing and history). With `item`
-    (a task id of the active profile) the message goes to the PM tab that owns that task."""
+    (a task id of the active profile) the message goes to the PM tab that owns that task. A `via: "voice"` message of a
+    phone that is in a call ("Ngobrol") is tagged so the PM answers aloud, and starts a turn of that call."""
     c = c if c is not None else core.load_config()
     text = text if isinstance(text, str) else ""
     if not text.strip():
@@ -601,7 +602,10 @@ def pm_send(text, via="text", target=None, device=None, c=None, item=None):
                 not any(s["pane"] == target for s in core.sessions_read(c)):
             raise ApiError(400, "unknown_target", "Sesi PM %s tidak dikenal." % target)
         pick = target
-    err, entry, be, r = backends.send_prompt(c, text, item=item, pick=pick, profile=core.profile_name(c))
+    call = voice_call.active_for(device) if via == "voice" else None
+    before = voice_call.message_ids() if call else []
+    err, entry, be, r = backends.send_prompt(c, text, item=item, pick=pick, profile=core.profile_name(c),
+                                             tag=voice_call.TAG if call else "")
     if err:
         raise ApiError(502, "send_failed", err)
     m = {"id": uuid.uuid4().hex[:12], "from": "me", "text": text.strip(), "at": core.now_iso(), "via": via,
@@ -617,8 +621,11 @@ def pm_send(text, via="text", target=None, device=None, c=None, item=None):
         items = _pm_mine()
         items.append(m)
         core.write_atomic(pm_path(), {"items": items[-PM_LIMIT:]})
-    return {"id": m["id"], "state": "sent", "pane": m["target"], "label": r.get("tab") or "",
-            "note": r.get("note") or ""}
+    out = {"id": m["id"], "state": "sent", "pane": m["target"], "label": r.get("tab") or "",
+           "note": r.get("note") or ""}
+    if call and voice_call.add_turn(call["id"], m.get("pane") or "", item, before):
+        out["callId"] = call["id"]
+    return out
 
 
 def _ts(s):
