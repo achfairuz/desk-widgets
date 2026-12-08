@@ -11,7 +11,7 @@
   desktop shell (tauri://localhost, http(s)://tauri.localhost); cross-site requests are refused (CSRF).
 - GET /api/events streams Server-Sent Events: `change` {"topics": [...]} when data files change, `notify`
   {"title", "body"} for desktop notifications (the Windows shell shows these), `pmdialog` {"open": true, "id",
-  "type", "message"} / {"open": false, "id"} when a PM popup appears or closes, `agents` {"open": bool, "count"}
+  "type", "message", "pane"} / {"open": false, "id"} when a PM popup appears or closes, `agents` {"open": bool, "count"}
   when the list of agents waiting for the user changes, `ping` keep-alives.
 - A second thread runs the agent detector (deskwidgets/agents.py) every `agents.interval` seconds unless
   `agents.enabled` is false; it only reads panes.
@@ -382,7 +382,8 @@ class Hub(object):
         if did and did != self.known_dialog:
             self.known_dialog = did
             self.broadcast("pmdialog", {"open": True, "id": did, "type": obj.get("type") or "",
-                                        "message": str(obj.get("message") or "")[:500]})
+                                        "message": str(obj.get("message") or "")[:500],
+                                        "pane": obj.get("pane") or ""})
             perm = obj.get("type") == "permission_prompt" or "permission" in str(obj.get("message") or "").lower()
             backends.notify_os("PM needs permission" if perm else "PM needs an answer",
                                str(obj.get("message") or "")[:200], os_level=self._os_level())
@@ -986,7 +987,9 @@ class Handler(BaseHTTPRequestHandler):
         if m and method == "POST":
             return self._json(mobile.task_status(m.group(1), self._json_body().get("status")))
         if route == ("GET", "/pm/messages"):
-            return self._json(mobile.pm_messages((q.get("after") or [""])[0]))
+            return self._json(mobile.pm_messages((q.get("after") or [""])[0], pane=(q.get("pane") or [""])[0]))
+        if route == ("GET", "/pm/sessions"):
+            return self._json(mobile.pm_sessions())
         if route == ("POST", "/pm/send"):
             b = self._json_body()
             return self._json(mobile.pm_send(b.get("text"), b.get("via"), b.get("target"), dev["id"],

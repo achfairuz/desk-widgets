@@ -354,6 +354,53 @@ class DataTest(MobileServerTest):
         self.hook_question()                       # a plain notification (idle etc.) never asks the phone
         self.assertEqual(self.m("GET", "/home")[1]["actions"], [])
 
+    def two_sessions(self):
+        self.write_json("pm-sessions.json", {"sessions": [
+            {"pane": "%1", "backend": "tmux", "tab": "widget", "at": "2026-12-08T10:00:00+07:00", "event": "Notification"},
+            {"pane": "%2", "backend": "tmux", "tab": "bug", "at": "2026-12-08T09:00:00+07:00", "event": "Notification"},
+            # not a PM session (other workspace): never listed
+            {"pane": "%3", "backend": "tmux", "tab": "prog-1", "workspace": "stack", "at": core.now_iso()}]})
+
+    def test_pm_sessions_list(self):
+        self.assertEqual(self.m("GET", "/pm/sessions"), (200, {"items": []}))
+        self.two_sessions()
+        st, r = self.m("GET", "/pm/sessions")
+        self.assertEqual(st, 200)
+        self.assertEqual(r["items"], [
+            {"pane": "%1", "label": "widget", "tab": "widget", "workspace": "", "status": "idle", "active": True,
+             "lastAt": "2026-12-08T10:00:00+07:00"},
+            {"pane": "%2", "label": "bug", "tab": "bug", "workspace": "", "status": "idle", "active": False,
+             "lastAt": "2026-12-08T09:00:00+07:00"}])
+        # terminal.follow = fixed: `active` is where pm/send really goes
+        c = core.load_config()
+        c["terminal"].update({"follow": "fixed", "target": "%2"})
+        core.save_config(c)
+        self.assertEqual([x["active"] for x in self.m("GET", "/pm/sessions")[1]["items"]], [False, True])
+        self.assertEqual(self.m("GET", "/pm/sessions", token="salah")[0], 401)
+
+    def test_pm_messages_filtered_by_pane(self):
+        self.two_sessions()
+        first = self.m("POST", "/pm/send", {"text": "untuk widget"})[1]["id"]
+        self.m("POST", "/pm/send", {"text": "untuk bug", "target": "%2"})
+        for pane_id, text in (("%2", "balasan bug"), ("%1", "balasan widget")):
+            os.environ["TMUX_PANE"] = pane_id
+            core.reply(text)
+            os.environ.pop("TMUX_PANE")
+        core.reply("tanpa pane", env_origin=False)
+        self.assertEqual([x["pane"] for x in self.m("GET", "/pm/messages")[1]["items"]],
+                         ["%1", "%2", "%2", "%1", ""])
+
+        def texts(query):
+            st, r = self.m("GET", "/pm/messages?" + query)
+            self.assertEqual(st, 200)
+            return [x["text"] for x in r["items"]]
+        self.assertEqual(texts("pane=%252"), ["untuk bug", "balasan bug"])
+        # messages without a pane belong to the active session
+        self.assertEqual(texts("pane=%251"), ["untuk widget", "balasan widget", "tanpa pane"])
+        self.assertEqual(texts("pane=%251&after=" + first), ["balasan widget", "tanpa pane"])
+        self.assertEqual(texts("pane=w9:p9"), [])
+        self.assertEqual(len(texts("pane=")), 5)
+
     def test_pm_permission_action(self):
         self.hook_question("Claude needs your permission to use Bash", "permission_prompt")
         # A PM session used more recently: the answer must not go there.
@@ -365,6 +412,7 @@ class DataTest(MobileServerTest):
         self.addCleanup(setattr, core, "herdr_exe", real_exe)
         a = self.m("GET", "/home")[1]["actions"][0]
         self.assertEqual((a["kind"], a["title"]), ("pmQuestion", "Claude needs your permission to use Bash"))
+        self.assertEqual(a["pane"], "%7")
         self.assertTrue(a["id"].startswith("dlg-"))
         self.assertEqual([o["id"] for o in a["options"]], ["allow", "cancel"])
         self.assertFalse(a["canReply"])
@@ -474,6 +522,22 @@ class AgentsTest(MobileServerTest):
         ms = self.m("GET", "/pm/messages")[1]
         self.assertEqual((ms["pmWorking"], ms["items"][0]["state"]), (True, "working"))
 
+    def test_pm_sessions_status_and_closed_panes(self):
+        self.h.panes += [pane("w1:p1", "working", ws="w1"), pane("w1:p2", "done", ws="w1"),
+                         pane("w1:p3", "blocked", ws="w1"), {"pane_id": "w1:p4"}]    # p4: a shell, no agent
+        mobile.reset_cache()
+        # w1:p9 is the newest session but its pane is closed
+        self.write_json("pm-sessions.json", {"sessions": [
+            {"pane": p, "backend": "herdr", "tab": "t" + p[-1], "workspace": "pm", "at": core.now_iso()}
+            for p in ("w1:p9", "w1:p1", "w1:p2", "w1:p3", "w1:p4")]})
+        items = self.m("GET", "/pm/sessions")[1]["items"]
+        self.assertEqual([(x["pane"], x["status"], x["active"]) for x in items],
+                         [("w1:p1", "working", True), ("w1:p2", "idle", False), ("w1:p3", "blocked", False),
+                          ("w1:p4", "idle", False)])
+        self.assertEqual((items[0]["label"], items[0]["workspace"]), ("t1", "pm"))
+        self.assertTrue(self.m("GET", "/pm/messages?pane=w1:p1")[1]["pmWorking"])
+        self.assertFalse(self.m("GET", "/pm/messages?pane=w1:p2")[1]["pmWorking"])
+
     def test_permission_action_is_listed(self):
         a = next(x for x in self.m("GET", "/home")[1]["actions"] if x["kind"] == "agentPermission")
         self.assertEqual((a["id"], a["agent"], a["pane"]), ("perm-" + self.alert["id"], "prog-4", "w2:p4"))
@@ -542,6 +606,8 @@ class HelpersTest(DataDirTest):
         self.assertEqual(mobile.translate("notify", {"title": "x"}), [])
         ev = mobile.translate("pmdialog", {"open": True, "id": "abc", "message": "Lanjut?"})
         self.assertEqual(ev, [("action", {"id": "dlg-abc", "kind": "pmQuestion", "title": "Lanjut?"})])
+        ev = mobile.translate("pmdialog", {"open": True, "id": "abc", "message": "Lanjut?", "pane": "w1:p1"})
+        self.assertEqual(ev[0][1]["pane"], "w1:p1")
 
     def test_server_info_of_a_dead_process_is_ignored(self):
         self.write_json("mobile-server.json", {"host": "100.70.1.2", "port": 47900, "pid": os.getpid(), "lan": [],
