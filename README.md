@@ -314,6 +314,12 @@ About five minutes from download to the first prompt.
 5. **Send your first prompt**: type *"Status?"* in the Prompt widget and press Enter. Ask the PM to do something;
    it adds the task with `deskctl audit add …` and the Tasks widget updates within a second.
 
+### Task lists per profile
+
+The developer profile uses `audit.json` (written by `deskctl audit`). Marketing and design have their own lists,
+`tasks-marketing.json` and `tasks-design.json` (same format, start empty): `deskctl task …` works on the active
+profile's list, and `--profile <developer|marketing|design>` picks one explicitly.
+
 ### Task statuses
 
 | Status | Meaning | Set with |
@@ -351,13 +357,16 @@ mkdir -p ~/.claude/skills/deskwidgets && cp skills/deskwidgets/SKILL.md ~/.claud
 **2. Hooks** raise the PM popup on every backend. Merge
 [`examples/claude-settings.hooks.json`](examples/claude-settings.hooks.json) into `~/.claude/settings.json`:
 
-- `Notification` → `deskctl hook` records the permission prompt / question; the popup appears.
+- `Notification` → `deskctl hook` records a permission prompt; the popup appears. `idle_prompt` and other
+  notifications are only logged.
 - `Stop`, `UserPromptSubmit`, `PostToolUse` → `deskctl hook --clear` closes it when the session moves on.
-- The hook records the session's pane: answers go back to it, and `UserPromptSubmit` / `Notification` make it the
-  active PM session ([Several PM sessions](#several-pm-sessions)).
+- The hook records the session's pane: answers go back to it, and `UserPromptSubmit` / a permission request make
+  it the active PM session ([Several PM sessions](#several-pm-sessions)).
 
-Only the PM session may raise popups: an event is accepted when `DESKWIDGETS_ROLE=pm` is set in that session's
-environment, when its working directory is inside one of `pm.cwd`, or when `pm.acceptAllSessions` is `true`.
+Only PM sessions may raise popups. A herdr pane counts when its workspace is one of `pm.workspaces` (default
+`["pm"]`, `[]` = any); a pane in another workspace never counts. When the workspace is unknown (tmux, `[]`), the
+session needs `DESKWIDGETS_ROLE=pm`, a working directory that is **exactly** one of `pm.cwd` (not a folder below it),
+or `pm.acceptAllSessions`.
 Rejected events are logged to `hook.log` in the data folder. The hook prints nothing and always exits 0, so it cannot
 disturb Claude Code. On Windows the installer writes the hook as `py -3 "C:/…/deskctl" hook`.
 
@@ -426,7 +435,7 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `prompt.prefix` | `[Widget Audit #{item}]` | `{item}` = task id; without a task the ` #{item}` part is dropped |
 | `prompt.templates` | a few defaults | Quick-action chips `{label, text}` |
 | `repos`, `default`, `org` | none | PR chips; each repo `{owner, name, label}` |
-| `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `[]`, `false`, `auto` | Which sessions may raise popups via hooks |
+| `pm.workspaces`, `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `["pm"]`, `[]`, `false`, `auto` | Which sessions are PM sessions and may raise popups via hooks |
 | `agents.enabled`, `agents.interval`, `agents.kinds`, `agents.notify` | `true`, `5`, `["trust", "permission"]`, `true` | ["Agent needs you"](#agents-waiting-for-you): on/off, seconds between checks, dialog kinds (`trust`, `permission`, `choice`, `other`), system notification |
 | `conflicts.enabled`, `conflicts.interval`, `conflicts.notify`, `conflicts.ghPath` | `true`, `300`, `true`, auto | [PR conflict badge](#pr-conflicts): on/off, seconds between checks (minimum 60), system notification for a new conflict, path to `gh` |
 | `calendar.name` | `Audit UI` | macOS Calendar used for task blocks |
@@ -461,10 +470,15 @@ so an answer always goes back to the session that asked:
 
 - `deskctl hook`, `notify`, `reply` and the `audit` commands record that **origin pane** (and the herdr tab name) in
   what they write (`pm-hook-event.json`, `pm-messages.json`, the task history).
+- **A prompt about a task goes to the session that owns the task**: the pane that last ran `deskctl audit …` for
+  it (`owner` in `audit.json`; older tasks use the newest history entry with a pane). This covers the Prompt widget
+  with a task selected, replies in popups and PM messages about a task, and the web UI, and wins over
+  `terminal.follow`. The widgets show the destination tab (`→ bug`) before you send. If that pane no longer holds a
+  Claude session, the rules below apply. Picking another session in the widget's menu overrides the owner for one send.
 - Answering a PM popup, a choice button or a PM message sends the text to the origin pane, not to
   `terminal.target`. If that pane has been closed, text goes to the active session instead and the widget says so;
   key presses (Enter, arrows, Esc) are never redirected to another session.
-- The **active session** is the pane that last sent a `UserPromptSubmit` or `Notification` hook or a `deskctl
+- The **active session** is the pane that last sent a `UserPromptSubmit` or permission hook or a `deskctl
   notify`, i.e. the session you used last. `pm-sessions.json` lists the sessions (newest first, closed panes dropped);
   `deskctl sessions` prints them and where a new prompt goes, `deskctl sessions prune` drops closed panes.
 - The Prompt widget sends to the active session and shows its tab name (`→ widget`); click it to pick another
@@ -656,7 +670,8 @@ server stopped, choose *Restart server*. Start `deskctl serve` in a terminal to 
 shows valid targets (`session:window.pane`). On Windows, tmux must run inside WSL.
 
 **No popup when the PM asks for permission.** Check that the hooks are in `~/.claude/settings.json`, that the PM
-session has `DESKWIDGETS_ROLE=pm` or runs inside `pm.cwd`, and look at `hook.log` in the data folder.
+session is in a `pm.workspaces` herdr workspace (or, outside herdr, runs exactly in `pm.cwd` or has
+`DESKWIDGETS_ROLE=pm`), and look at `hook.log` in the data folder.
 
 **Windows blocks the installer / macOS says the app is damaged.** The builds are not signed yet: use *More info → Run
 anyway* on Windows, and right-click → Open or `xattr -dr com.apple.quarantine` on macOS.

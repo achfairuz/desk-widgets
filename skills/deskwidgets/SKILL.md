@@ -76,3 +76,8 @@ timestamped line to today's notes, e.g. `14:05 #42 → Review · app#817 — <ta
 
 - Do not answer permission dialogs on the user's behalf; the widget popup only forwards the user's own click.
 - Do not edit `audit.json` by hand; always go through `deskctl` so timers and calendar stay in sync.
+
+## Task ownership
+
+The session that last ran `deskctl audit …` for a task owns it: widget questions about `#<id>` arrive in that
+session's pane. When you take over a task, move it with `deskctl audit …` (or `deskctl audit set <id> note "…"`).

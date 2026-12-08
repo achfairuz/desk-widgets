@@ -38,6 +38,13 @@ USAGE = """Pakai:
                                           tugas yang dimulai hari ini punya acara "audit-<id>";
                                           yang sudah review/revisi/selesai diakhiri saat pertama
                                           masuk review (history), kalau tidak ada: finishedAt
+  deskctl audit … --profile <developer|marketing|design>
+                                          semua perintah audit untuk daftar tugas profil itu; tanpa --profile
+                                          deskctl audit = audit.json (developer/PM). Profil lain punya file sendiri
+                                          (tasks-marketing.json, tasks-design.json; format sama, mulai kosong)
+  deskctl task <perintah audit…> [--profile <p>]
+                                          sama dengan deskctl audit, tapi default = daftar tugas profil AKTIF
+                                          (untuk perintah manual), mis. task add "Konten" "Banner" Sedang 30
   deskctl audit conflicts [--once] [--json] [--no-notify]
                                           PR tugas review/menunggu-pr yang KONFLIK dengan base branch (badge
                                           "Konflik"). Tanpa --once: hasil tersimpan; --once: cek sekarang lewat
@@ -96,12 +103,18 @@ USAGE = """Pakai:
                                           kabar kembali ke pane itu
   deskctl reply "<teks>" [--item <id>]    balasan PM untuk prompt dari widget (wajib di backend terminal yang
                                           layarnya tidak dibaca; di herdr/tmux juga diterima)
-  deskctl hook [--clear]                  untuk hook Claude Code (JSON di stdin): Notification -> popup izin/
-                                          pertanyaan PM; --clear (Stop/UserPromptSubmit/PostToolUse) -> tutup popup.
-                                          Hanya sesi PM: env DESKWIDGETS_ROLE=pm, atau cwd di config pm.cwd
+  deskctl hook [--clear]                  untuk hook Claude Code (JSON di stdin): Notification permission_prompt
+                                          -> popup izin PM; idle_prompt & notifikasi lain hanya dicatat di
+                                          hook.log (tanpa popup); --clear (Stop/UserPromptSubmit/PostToolUse) ->
+                                          tutup popup. Hanya sesi PM: pane herdr di workspace pm.workspaces
+                                          (default ["pm"]; [] = semua), workspace lain tidak pernah. Kalau
+                                          workspace tidak diketahui (tmux): cwd SAMA PERSIS dengan pm.cwd (bukan
+                                          subfolder) atau env DESKWIDGETS_ROLE=pm
                                           Pane asal (HERDR_PANE_ID / TMUX_PANE) dicatat: jawaban popup kembali
-                                          ke pane itu; UserPromptSubmit/Notification menjadikannya sesi PM aktif
+                                          ke pane itu; UserPromptSubmit/permission menjadikannya sesi PM aktif
   deskctl ask --from-hook                 sama dengan `deskctl hook`
+  Pemilik tugas: pane yang terakhir menjalankan deskctl audit untuk tugas itu; prompt widget yang membawa
+  #id dikirim ke pane itu selama masih berisi sesi Claude.
   deskctl sessions [--json]               sesi PM yang tercatat (pm-sessions.json, terbaru = aktif) + ke mana
                                           widget Prompt mengirim sekarang (terminal.follow active|fixed)
   deskctl sessions prune                  buang sesi yang pane-nya sudah tidak ada
@@ -252,8 +265,10 @@ def _config(o, sub, args):
         for r in e["repos"]:
             o.print("repo    : %-34s label %s" % (r["owner"] + "/" + r["name"], r["label"]))
         pm = e["pm"]
-        o.print("pm      : cwd %s  role env DESKWIDGETS_ROLE=pm  acceptAllSessions=%s" % (
-            pm.get("cwd") or "-", bool(pm.get("acceptAllSessions"))))
+        rules = core.pm_rules(c)
+        o.print("pm      : cwd %s (persis)  workspaces %s  role env DESKWIDGETS_ROLE=pm  acceptAllSessions=%s" % (
+            " ".join(core._str_list(pm.get("cwd"))) or "-", ",".join(rules["workspaces"]) or "(semua)",
+            rules["acceptAll"]))
         from . import agents
         s = agents.settings(c)
         o.print("agents  : %s  tiap %g dtk  jenis %s  notifikasi %s" % (
@@ -454,7 +469,34 @@ def _parse_opts(args, names, o, prog):
     return pos, opts
 
 
-def _audit(o, args):
+def _take_profile(o, args, cmd):
+    """Remove `--profile <name>` / `--profile=<name>` from args; (args, profile or None)."""
+    out, prof, i = [], None, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--profile" or a.startswith("--profile="):
+            v = a.split("=", 1)[1] if "=" in a else (args[i + 1] if i + 1 < len(args) else "")
+            i += 1 if "=" in a else 2
+            prof = core.norm_profile(v)
+            if not prof:
+                usage_exit(o, "deskctl %s: profil tidak dikenal: %r (developer|marketing|design)" % (cmd, v))
+            continue
+        out.append(a)
+        i += 1
+    return out, prof
+
+
+def _audit(o, args, cmd="audit"):
+    """deskctl audit … (PM: default audit.json = profil developer) and deskctl task … (manual: default the
+    active profile's list); both accept --profile <developer|marketing|design>."""
+    args, prof = _take_profile(o, list(args), cmd)
+    if prof is None:
+        prof = core.profile_name(core.load_config()) if cmd == "task" else "developer"
+    with core.tasks_profile(prof):
+        _audit_run(o, args)
+
+
+def _audit_run(o, args):
     sub = args[0] if args else ""
     a = args[1:]
     n = len(a)
@@ -467,7 +509,7 @@ def _audit(o, args):
     elif sub == "add":
         if not (4 <= n <= 5 and a[0] and a[1]):
             usage_exit(o, "pakai: deskctl audit add \"<area>\" \"<tugas>\" <Tinggi|Sedang|Rendah> <estimasi menit> [catatan]")
-        if not os.path.isfile(core.audit_path()):
+        if not os.path.isfile(core.audit_path()) and core.tasks_file(core.TASKS_PROFILE) == "audit.json":
             usage_exit(o, "deskctl: audit.json belum ada (pakai: deskctl audit init <file.json>)")
         o.result(core.audit_add(a[0], a[1], a[2], a[3], a[4] if n > 4 else ""))
     elif sub == "start":
@@ -906,8 +948,8 @@ def _watch_agents(o, args):
 def run(argv, o):
     cmd = argv[0] if argv else ""
     args = argv[1:]
-    if cmd == "audit":
-        _audit(o, args)
+    if cmd in ("audit", "task", "tugas"):
+        _audit(o, args, "task" if cmd == "tugas" else cmd)
     elif cmd == "notify":
         if not args or not args[0]:
             usage_exit(o, "pakai: deskctl notify \"<judul>\" \"<isi>\" [--item <id>] [--url <link>]")

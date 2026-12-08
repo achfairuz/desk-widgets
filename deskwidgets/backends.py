@@ -454,10 +454,11 @@ def for_route(r, c=None):
     return HerdrBackend(r.get("target") or "", t)
 
 
-def routed(c=None, origin=None, pick=None):
-    """(backend, route) for text going to a PM session; see core.route()."""
+def routed(c=None, origin=None, pick=None, item=None):
+    """(backend, route) for text going to a PM session; see core.route(). `item`: the task the text is about
+    (it goes to the pane that owns the task)."""
     c = c if c is not None else core.load_config()
-    r = core.route(c, origin=origin, pick=pick)
+    r = core.route(c, origin=origin, pick=pick, owner=core.item_owner(item))
     return for_route(r, c), r
 
 

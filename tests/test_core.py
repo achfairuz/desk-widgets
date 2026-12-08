@@ -119,26 +119,56 @@ class TimerTest(DataDirTest):
 
 
 class HookTest(DataDirTest):
+    PERM = {"hook_event_name": "Notification", "message": "Claude needs your permission to use Bash", "cwd": "/tmp/x"}
+    IDLE = {"hook_event_name": "Notification", "message": "Claude is waiting for your input", "cwd": "/tmp/x"}
+
     def test_only_pm_session(self):
-        ev = {"hook_event_name": "Notification", "message": "Claude is waiting for your input", "cwd": "/tmp/x"}
-        core.hook(json.dumps(ev), env={})
+        core.hook(json.dumps(self.PERM), env={})
         self.assertFalse(os.path.exists(core.hook_event_path()))
-        core.hook(json.dumps(ev), env={"DESKWIDGETS_ROLE": "dev"})
+        core.hook(json.dumps(self.PERM), env={"DESKWIDGETS_ROLE": "dev"})
         self.assertFalse(os.path.exists(core.hook_event_path()))
-        core.hook(json.dumps(ev), env={"DESKWIDGETS_ROLE": "pm"})
+        core.hook(json.dumps(self.PERM), env={"DESKWIDGETS_ROLE": "pm"})
         e = self.read_json("pm-hook-event.json")
-        self.assertEqual(e["type"], "idle_prompt")
+        self.assertEqual((e["type"], e["role"]), ("permission_prompt", "pm"))
         d = core.hook_dialog(True)
-        self.assertEqual((d["kind"], d["canReply"]), ("question", True))
+        self.assertEqual((d["kind"], d["canReply"]), ("permission", False))
         core.hook(json.dumps({"hook_event_name": "Stop"}), clear=True, env={"DESKWIDGETS_ROLE": "pm"})
         self.assertFalse(os.path.exists(core.hook_event_path()))
 
-    def test_pm_cwd(self):
-        sub = os.path.join(self.home, "pm", "sub")
+    def test_idle_and_other_notifications_never_pop_up(self):
+        for h in (self.IDLE, dict(self.IDLE, notification_type="idle_prompt"),
+                  dict(self.IDLE, message="x", notification_type="elicitation_dialog"),
+                  dict(self.IDLE, message="Auth ok", notification_type="auth_success")):
+            core.hook(json.dumps(h), env={"DESKWIDGETS_ROLE": "pm"})
+            self.assertFalse(os.path.exists(core.hook_event_path()), h)
+        with open(os.path.join(self.home, "hook.log"), encoding="utf-8") as f:
+            log = f.read()
+        self.assertIn("catat idle_prompt (tanpa popup)", log)
+        self.assertIn("catat elicitation_dialog (tanpa popup)", log)
+        # An idle event left in an older file is not shown either.
+        self.write_json("pm-hook-event.json", {"id": "old", "at": core.now_iso(), "type": "idle_prompt",
+                                               "message": "Claude is waiting for your input", "cwd": "/tmp/x"})
+        self.assertIsNone(core.hook_dialog(True))
+
+    def test_pm_cwd_must_match_exactly(self):
+        pm = os.path.join(self.home, "pm")
+        sub = os.path.join(pm, "sub")
         os.makedirs(sub)
-        self.write_json("config.json", {"version": 2, "pm": {"cwd": [os.path.join(self.home, "pm")]}})
-        core.hook(json.dumps({"hook_event_name": "Notification", "message": "needs permission", "cwd": sub}), env={})
+        self.write_json("config.json", {"version": 2, "pm": {"cwd": [pm]}})
+        core.hook(json.dumps(dict(self.PERM, cwd=sub)), env={})
+        self.assertFalse(os.path.exists(core.hook_event_path()))       # a folder below pm.cwd is not the PM
+        core.hook(json.dumps(dict(self.PERM, cwd=pm + "/")), env={})
         self.assertEqual(core.hook_dialog(False)["answerInTerminal"], True)
+
+    def test_pm_cwd_as_string(self):
+        # config.json written by hand: "cwd": "/Users/me" (a string, not a list) is one path, not its letters.
+        pm = os.path.join(self.home, "pm")
+        os.makedirs(os.path.join(pm, "worktree", "app"))
+        self.write_json("config.json", {"version": 2, "pm": {"cwd": pm}})
+        core.hook(json.dumps(dict(self.PERM, cwd=os.path.join(pm, "worktree", "app"))), env={})
+        self.assertFalse(os.path.exists(core.hook_event_path()))
+        core.hook(json.dumps(dict(self.PERM, cwd=pm)), env={})
+        self.assertTrue(os.path.exists(core.hook_event_path()))
 
 
 class CLITest(DataDirTest):
@@ -475,3 +505,56 @@ class ServeProcessTest(DataDirTest):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProfileTasksTest(DataDirTest):
+    """Each profile has its own task list: developer = audit.json, others = tasks-<profile>.json."""
+
+    def run_cli(self, *args):
+        p = subprocess.run([sys.executable, DESKCTL] + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           env=dict(os.environ))
+        return p.returncode, p.stdout.decode("utf-8"), p.stderr.decode("utf-8")
+
+    def items(self, name):
+        return [(i["id"], i["task"], i["status"]) for i in self.read_json(name)["items"]]
+
+    def test_files(self):
+        self.assertEqual(core.tasks_file("developer"), "audit.json")
+        self.assertEqual(core.tasks_file(None), "audit.json")
+        self.assertEqual(core.tasks_file("Desain"), "tasks-design.json")
+        self.assertEqual(core.tasks_file("marketing"), "tasks-marketing.json")
+        with core.tasks_profile("design"):
+            self.assertEqual(os.path.basename(core.audit_path()), "tasks-design.json")
+            self.assertEqual(core.audit_read()["items"], [])                  # starts empty, no migration
+        self.assertEqual(os.path.basename(core.audit_path()), "audit.json")
+
+    def test_task_follows_active_profile_audit_stays_on_audit_json(self):
+        self.init_audit()
+        before = self.read_json("audit.json")
+        rc, out, err = self.run_cli("config", "set", "profile.name", "design")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli("task", "add", "Visual", "Banner", "Sedang", "30")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.items("tasks-design.json"), [("1", "Banner", "belum")])
+        rc, out, err = self.run_cli("task", "start", "1")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.items("tasks-design.json"), [("1", "Banner", "berjalan")])
+        q = os.path.join(self.home, "calendar-queue")
+        keys = [json.load(open(os.path.join(q, f), encoding="utf-8")).get("key") for f in os.listdir(q)]
+        self.assertEqual(keys, ["design-audit-1"])                    # never the developer's audit-1 event
+        # deskctl audit (the PM) still works on audit.json whatever the active profile is.
+        rc, out, err = self.run_cli("audit", "list")
+        self.assertIn("Write the guide", out)
+        self.assertNotIn("Banner", out)
+        self.assertEqual(self.read_json("audit.json"), before)
+        rc, out, err = self.run_cli("audit", "add", "Kanal", "Post IG", "Tinggi", "20", "--profile", "marketing")
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(self.items("tasks-marketing.json"), [("1", "Post IG", "belum")])
+        rc, out, err = self.run_cli("task", "list", "--profile=developer")
+        self.assertIn("Fix the button", out)
+        rc, out, err = self.run_cli("task", "done", "9")
+        self.assertEqual(rc, 1)
+        self.assertIn("tidak ada di tasks-design.json", err)
+        rc, out, err = self.run_cli("task", "list", "--profile", "sales")
+        self.assertEqual(rc, 2)
+        self.assertIn("profil tidak dikenal", err)

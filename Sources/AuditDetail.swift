@@ -496,6 +496,10 @@ struct AuditDetailCard: View {
                     .help(promptAvailable ? "Pilih #\(it.id) di Prompt Audit dan fokuskan kotak teks (tidak mengirim)"
                                           : "Widget Prompt Audit sedang disembunyikan")
                     .pointingHand()
+                if promptAvailable {
+                    Text(PMSessionStore.shared.preview(item: it.id).shortLabel).font(Theme.font(10, .semibold))
+                        .foregroundStyle(p.inkSoft).lineLimit(1).help("Tab tujuan pertanyaan tentang #\(it.id)")
+                }
                 }
                 Button(action: { doCopy(it) }) { Label(copied ? "Tersalin" : "Salin", systemImage: copied ? "checkmark" : "doc.on.doc") }
                     .buttonStyle(PillButtonStyle(fill: p.soft))
@@ -717,6 +721,10 @@ struct AuditDetailCard: View {
                     .help(promptAvailable ? "Pilih #\(it.id) di Prompt Audit dan fokuskan kotak teks (tidak mengirim)"
                                           : "Widget Prompt Audit sedang disembunyikan")
                     .pointingHand()
+                if promptAvailable {
+                    Text(PMSessionStore.shared.preview(item: it.id).shortLabel).font(Comic.bold(11))
+                        .foregroundStyle(Comic.ink).lineLimit(1).help("Tab tujuan pertanyaan tentang #\(it.id)")
+                }
                 }
                 Button(action: { doCopy(it) }) { Text(copied ? "TERSALIN ✓" : "SALIN") }
                     .buttonStyle(StickerButtonStyle(fill: Comic.yellow, size: 14, tilt: 1))

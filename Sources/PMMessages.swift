@@ -152,6 +152,7 @@ struct PMMessageCard: View {
     @Environment(\.palette) var p
     @ObservedObject var prompt: PromptStore
     @ObservedObject var msgs = PMMessageStore.shared
+    @ObservedObject var pmSessions = PMSessionStore.shared
     let id: String
     var focusOnAppear = false
     @State private var draft = ""
@@ -168,7 +169,7 @@ struct PMMessageCard: View {
 
     func send(_ t: String) {
         guard let m, !prompt.sending else { return }
-        // Balasan kembali ke sesi PM yang mengirim kabar ini (bukan terminal.target).
+        // Kabar tentang tugas → pemilik tugas; selain itu kembali ke sesi PM yang mengirim kabar ini.
         prompt.sendReply(t, item: m.item, thread: thread, origin: m.origin)
         if t == draft { draft = "" }
     }
@@ -242,6 +243,8 @@ struct PMMessageCard: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.sending)
             }
+            Text(prompt.replyLabel(item: m.item, thread: thread, origin: m.origin))
+                .font(Theme.font(9.5, .semibold)).foregroundStyle(p.inkSoft).help("Tab tujuan balasan ini")
             if let s = statusText { Text(s).font(Theme.font(10, .semibold)).foregroundStyle(p.inkSoft).lineLimit(2) }
         }
         .padding(16)
@@ -298,6 +301,8 @@ struct PMMessageCard: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || prompt.sending)
             }
+            Text(prompt.replyLabel(item: m.item, thread: thread, origin: m.origin))
+                .font(Comic.bold(10)).foregroundStyle(Comic.ink.opacity(0.7)).help("Tab tujuan balasan ini")
             if let s = statusText { Text(s.uppercased()).font(Comic.bold(10.5)).foregroundStyle(Comic.ink.opacity(0.7)).lineLimit(2) }
         }
         .padding(14)
