@@ -72,6 +72,23 @@ Every status change (add, start, waitpr, review, revise, hold, resume, done, can
 timestamped line to today's notes, e.g. `14:05 #42 → Review · app#817 — <task>`, so you do not need a separate
 `deskctl note` for it. The user can turn this off with `deskctl config set notes.autoLog false`.
 
+## MCP hub
+
+One list of MCP servers shared by every AI tool on the machine. Use it only when the user asks to add, remove or
+sync an MCP server; a new server is a program their AI tools will run.
+
+```
+deskctl mcp list | status
+deskctl mcp add <name> [--env K=V] [--secret K] -- <command> [args…]
+deskctl mcp add <name> --url <url> [--type http|sse] [--header K=V] [--secret K]
+deskctl mcp enable|disable|remove <name>
+deskctl mcp sync [--dry-run]                  # copy the list to the tools
+deskctl mcp import <claude|codex|claude-desktop|cursor|gemini> [name…]
+```
+
+A conflict means the tool already has the user's own server with that name: report it, do not work around it. Never
+print values from `mcp-secrets.json`. After a sync, tell the user to restart running AI sessions (or `/mcp`).
+
 ## Do not
 
 - Do not answer permission dialogs on the user's behalf; the widget popup only forwards the user's own click.

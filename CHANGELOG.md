@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### MCP hub: one list of MCP servers for every AI tool
+
+- `deskctl mcp list|add|remove|enable|disable|sync|status|import|path`: servers are kept in `mcp.json` (secret values
+  in `mcp-secrets.json`, mode 600) and copied to Claude Code (user scope, through the `claude` CLI), Codex, Claude
+  Desktop, Cursor and Gemini CLI, whichever are installed.
+- Only servers DeskWidgets added are changed or removed. A server of yours with the same name is reported as a
+  conflict, never overwritten. Config files are backed up before writing (5 per tool).
+- macOS app: cloud menu → **MCP** (enable/disable, add, import, sync, status, open `mcp.json`).
+
 ### DeskWidgets Mobile: the Mac side (`deskctl serve --mobile`)
 
 - New `deskctl serve --mobile`: besides `127.0.0.1` the server listens on this Mac's LAN (Wi-Fi) address and, if

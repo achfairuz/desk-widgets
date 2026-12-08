@@ -492,6 +492,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         lock.state = WidgetLock.isOn ? .on : .off
         m.addItem(lock)
         m.addItem(item("Pengaturan (config.json)…", #selector(openRepoConfig)))
+        m.addItem(MCPMenu.shared.menuItem())      // MCPHub.swift
         m.addItem(item(hidden ? "Tampilkan widget" : "Sembunyikan widget", #selector(toggleHidden)))
         let widgetsItem = NSMenuItem(title: "Widget", action: nil, keyEquivalent: "")
         let wsub = NSMenu()

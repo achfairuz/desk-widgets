@@ -150,6 +150,10 @@ USAGE = """Pakai:
   deskctl timer pause | reset [menit]      reset (opsional: atur ulang ke N menit tanpa mulai)
   deskctl schedule "<judul>" <HH:MM> <menit>   tambah acara hari ini di kalender "Audit UI"
   deskctl schedule-delete <key>           hapus acara yang dibuat deskctl (key dicetak saat dibuat)
+  deskctl mcp list | add | remove | enable | disable | sync | status | import <ai> | path
+                                          hub MCP: satu daftar server MCP (mcp.json) yang disalin ke semua AI
+                                          terpasang (Claude Code, Codex, Claude Desktop, Cursor, Gemini CLI);
+                                          hanya server buatan DeskWidgets yang diubah. Detail: deskctl mcp help
   deskctl agents [--once] [--json]       agent (Claude Code di pane herdr lain) yang menunggu kamu: dialog trust
                                           folder, izin perintah, pilihan. Tanpa --once: daftar tersimpan; --once:
                                           pindai sekali sekarang (hanya baca, tidak pernah mengetik ke pane)
@@ -1086,6 +1090,14 @@ def run(argv, o):
         res = core.Result()
         core.cal_cmd({"op": "delete", "key": args[0]}, res)
         o.result(res)
+    elif cmd == "mcp":
+        from . import mcp
+        if args[:1] in (["help"], ["-h"], ["--help"]):
+            o.print(mcp.CLI_USAGE)
+        else:
+            code = mcp.cli(o, args)
+            if code:
+                raise Exit(code)
     elif cmd == "agents":
         _agents(o, args)
     elif cmd == "watch-agents":
