@@ -206,24 +206,43 @@ class NetworkTest(ServerTest):
         self.assertIn("fp=" + "ab" * 32, argv)
 
 
+def free_port(*hosts):
+    """A port that is free on every host: one picked on 127.0.0.1 alone may be taken on the LAN address."""
+    for attempt in range(20):
+        socks = [socket.socket() for _ in hosts]
+        try:
+            port = 0
+            for s, host in zip(socks, hosts):
+                s.bind((host, port))
+                port = s.getsockname()[1]
+            return port
+        except OSError:
+            if attempt == 19:
+                raise
+        finally:
+            for s in socks:
+                s.close()
+
+
 @unittest.skipUnless(lan.openssl_exe() and os.name == "posix" and lan.lan_ips(), "no LAN address")
 class LanServeTest(DataDirTest):
     """The real command on this computer's LAN address, for a few seconds (no Bonjour, no Tailscale)."""
 
     def test_listens_on_the_lan_with_tls(self):
         ip = lan.lan_ips()[0]
-        s = socket.socket()
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-        s.close()
+        port = free_port("127.0.0.1", ip)
         # a Tailscale address that is not this computer's: it cannot be bound, so only the LAN listener starts
         env = dict(os.environ, DESKWIDGETS_NO_BONJOUR="1", DESKWIDGETS_LAN_IP=ip,
                    DESKWIDGETS_TAILSCALE_IP="100.101.102.103")
-        p = subprocess.Popen([sys.executable, DESKCTL, "serve", "--mobile", "--port", str(port)], env=env,
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        errors = os.path.join(self.home, "serve.err")                 # why a listener did not start
+        with open(errors, "wb") as err:
+            p = subprocess.Popen([sys.executable, DESKCTL, "serve", "--mobile", "--port", str(port)], env=env,
+                                 stdout=subprocess.PIPE, stderr=err)
         try:
             self.assertEqual(p.stdout.readline().strip(), b"DESKWIDGETS_READY http://127.0.0.1:%d" % port)
-            self.assertEqual(p.stdout.readline().strip().decode(), "DESKWIDGETS_MOBILE https://%s:%d" % (ip, port))
+            line = p.stdout.readline().strip().decode()
+            with open(errors, encoding="utf-8", errors="replace") as err:
+                self.assertEqual(line, "DESKWIDGETS_MOBILE https://%s:%d" % (ip, port), err.read())
             st, _, fp = get(ip, port, "/api/health")
             self.assertEqual((st, fp), (200, lan.fingerprint()))
             self.assertEqual(get(ip, port, "/api/state")[0], 403)
