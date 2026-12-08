@@ -41,7 +41,10 @@ final class PromptStore: ObservableObject {
 
     @Published var text = ""
     @Published var selectedItem: String? {
-        didSet { UserDefaults.standard.set(selectedItem, forKey: "prompt.item") }
+        didSet {
+            UserDefaults.standard.set(selectedItem, forKey: "prompt.item")
+            if selectedItem != oldValue { PMSessionStore.shared.itemPick = nil }
+        }
     }
     @Published private(set) var sending = false
     @Published var feedback: Feedback?
@@ -61,8 +64,9 @@ final class PromptStore: ObservableObject {
     private var statusInFlight = false
 
     var target: String { route.pane ?? AppConfig.shared.value.target }
-    /// Ke mana prompt baru dikirim (sesi PM aktif / dipilih / terminal.target), tanpa memanggil herdr.
-    var route: PMRoute { PMSessionStore.shared.preview() }
+    /// Ke mana prompt di editor dikirim (pemilik tugas terpilih, selain itu sesi dipilih / aktif / terminal.target),
+    /// tanpa memanggil herdr.
+    var route: PMRoute { PMSessionStore.shared.preview(item: selectedItem) }
     var backend: TerminalBackend { route.backend }
 
     var dryRun: Bool {
@@ -237,18 +241,29 @@ final class PromptStore: ObservableObject {
 
     /// Balas dari popup "Balasan PM" / kabar PM: jalur kirim yang sama (cek kotak input terminal PM dulu),
     /// awalan [Widget Audit #id] mengikuti prompt asal, dicatat sebagai lanjutan percakapan `thread`.
-    /// Tujuan: `origin` (pane pengirim kabar), selain itu pane prompt awal percakapan, selain itu sesi aktif.
+    /// Tujuan: pemilik tugas `item`, selain itu `origin` (pane pengirim kabar), selain itu pane prompt awal
+    /// percakapan, selain itu sesi aktif.
     func sendReply(_ text: String, item: String?, thread: UUID?, origin: PaneOrigin? = nil) {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !sending, !body.isEmpty else { return }
-        let o = origin ?? thread.flatMap { t in history.first { $0.id == t }?.origin }
+        let o = replyOrigin(thread: thread, origin: origin)
         startSend(Pending(item: item, body: body, message: Self.message(item: item, text: body), phase: .checking,
                           parent: thread, fromEditor: false, origin: o))
     }
 
-    /// Rute sungguhan untuk pesan yang menunggu (cek pane masih ada). Dipanggil di latar belakang.
-    private var routeInputs: (ConfigValue, String?, [PMSession]) {
-        (AppConfig.shared.value, PMSessionStore.shared.effectivePick, PMSessionStore.shared.sessions)
+    func replyOrigin(thread: UUID?, origin: PaneOrigin?) -> PaneOrigin? {
+        origin ?? thread.flatMap { t in history.first { $0.id == t }?.origin }
+    }
+
+    /// "→ tab" untuk kotak balas di popup (balasan tentang `item` di percakapan `thread`).
+    func replyLabel(item: String?, thread: UUID?, origin: PaneOrigin? = nil) -> String {
+        PMSessionStore.shared.preview(origin: replyOrigin(thread: thread, origin: origin), item: item, editor: false).shortLabel
+    }
+
+    /// Bahan rute untuk pesan yang menunggu; rute sungguhan (cek pane) dihitung di latar belakang.
+    private func routeInputs(_ p: Pending) -> (ConfigValue, PaneOrigin?, String?, [PMSession]) {
+        let t = PMSessionStore.shared.target(item: p.item, editor: p.fromEditor)
+        return (AppConfig.shared.value, t.owner, t.pick, PMSessionStore.shared.sessions)
     }
 
     private func startSend(_ p: Pending) {
@@ -269,9 +284,9 @@ final class PromptStore: ObservableObject {
     private func checkAndSend() {
         guard let pend = pending, !checkInFlight else { return }
         checkInFlight = true
-        let (c, pick, sessions) = routeInputs, fake = fakeInput
+        let (c, owner, pick, sessions) = routeInputs(pend), fake = fakeInput
         DispatchQueue.global(qos: .userInitiated).async {
-            let route = PMSessionStore.resolveLive(c, origin: pend.origin, pick: pick, sessions: sessions)
+            let route = PMSessionStore.resolveLive(c, origin: pend.origin, pick: pick, sessions: sessions, owner: owner)
             let state = fake ?? Self.readInputState(backend: route.backend)
             Task { @MainActor in
                 self.checkInFlight = false
@@ -339,9 +354,9 @@ final class PromptStore: ObservableObject {
         stopRecheck()
         forceArmed = false
         pending = nil
-        let dry = dryRun, (c, pick, sessions) = routeInputs
+        let dry = dryRun, (c, owner, pick, sessions) = routeInputs(cur)
         DispatchQueue.global(qos: .userInitiated).async {
-            let route = known ?? PMSessionStore.resolveLive(c, origin: cur.origin, pick: pick, sessions: sessions)
+            let route = known ?? PMSessionStore.resolveLive(c, origin: cur.origin, pick: pick, sessions: sessions, owner: owner)
             let err = route.backend.send(cur.message, dryRun: dry)
             if dry { Thread.sleep(forTimeInterval: 0.6) }
             Task { @MainActor in
@@ -456,6 +471,7 @@ final class PromptStore: ObservableObject {
                             error: String?, dry: Bool, route: PMRoute? = nil) {
         sending = false
         pending = nil
+        if fromEditor && error == nil { PMSessionStore.shared.itemPick = nil }
         let status = error != nil ? "gagal" : (dry ? "dry-run" : "terkirim")
         DebugLog.write("prompt send status=\(status) item=\(item ?? "umum") to=\(route.map { "\($0.backend.label) (\($0.source.rawValue))" } ?? "-") error=\(error ?? "-")")
         var entry = PromptHistoryEntry(date: Date(), item: item, text: body, status: status, error: error)
@@ -477,10 +493,10 @@ final class PromptStore: ObservableObject {
         let to = route.flatMap { $0.isSession ? $0.tab ?? $0.pane : nil }.map { " → \($0)" } ?? ""
         if let error {
             feedback = Feedback(ok: false, message: (route?.note.map { $0 + ". " } ?? "") + error)
-        } else if let note = route?.note {
-            feedback = Feedback(ok: false, message: note)
         } else {
-            feedback = Feedback(ok: true, message: dry ? "Dry-run: perintah dicatat, tidak dikirim" : "Terkirim ke PM\(to) ✓")
+            // Dialihkan (pane asal / pemilik tugas sudah tidak ada): tetap terkirim, catatannya ditampilkan.
+            feedback = route?.note.map { Feedback(ok: false, message: $0) }
+                ?? Feedback(ok: true, message: dry ? "Dry-run: perintah dicatat, tidak dikirim" : "Terkirim ke PM\(to) ✓")
             // Teks hanya dikosongkan kalau tidak diubah selama pengiriman.
             if fromEditor {
                 if text.trimmingCharacters(in: .whitespacesAndNewlines) == body { text = "" }
@@ -899,9 +915,13 @@ struct PromptWidget: View {
     private var sessionPicker: some View {
         let r = store.route
         let sessions = pmSessions.sessions
-        let pick = pmSessions.effectivePick
+        let owner = TaskOwners.owner(item: store.selectedItem)
+        let item = store.selectedItem ?? ""
+        let override = pmSessions.itemPick.flatMap { $0.item == item ? $0.pane : nil }
+        let pick = owner == nil ? pmSessions.effectivePick : override
         let help: String = {
             switch r.source {
+            case .owner: return "Tugas #\(item) milik tab ini (\(r.pane ?? "")): terakhir dikerjakan di sana. Klik untuk kirim ke sesi lain sekali ini."
             case .picked: return "Dikirim ke sesi PM yang kamu pilih (\(r.pane ?? "")). Klik untuk ganti."
             case .active: return "Dikirim ke sesi PM yang terakhir kamu pakai (\(r.pane ?? "")). Klik untuk pilih sesi lain."
             case .fixed: return "terminal.follow = fixed: selalu ke terminal.target (\(r.backend.label))."
@@ -909,13 +929,17 @@ struct PromptWidget: View {
             }
         }()
         return Menu {
-            Button((pick == nil ? "✓ " : "") + "Ikuti sesi aktif" + (pmSessions.active.map { " (\($0.label))" } ?? "")) {
-                pmSessions.pick = nil
+            if let owner {
+                Button((override == nil ? "✓ " : "") + "Pemilik #\(item) (\(owner.label))") { pmSessions.itemPick = nil }
+            } else {
+                Button((pick == nil ? "✓ " : "") + "Ikuti sesi aktif" + (pmSessions.active.map { " (\($0.label))" } ?? "")) {
+                    pmSessions.pick = nil
+                }
             }
             if !sessions.isEmpty { Divider() }
             ForEach(sessions) { s in
                 Button((pick == s.pane ? "✓ " : "") + s.label + "  ·  " + s.pane + (s.workspace.map { "  ·  \($0)" } ?? "")) {
-                    pmSessions.pick = s.pane
+                    if owner == nil { pmSessions.pick = s.pane } else { pmSessions.itemPick = (item, s.pane) }
                 }
             }
             if sessions.isEmpty {

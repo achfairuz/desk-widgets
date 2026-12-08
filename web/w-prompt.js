@@ -26,6 +26,8 @@ export function createPrompt(ctx) {
   const attachBtn = button("+ " + t("prompt.attach"), () => fileInput.click(), "btn ghost small");
   const count = h("span.muted.small-text");
   const sendBtn = h("button.btn.primary", { type: "submit" }, t("prompt.send"));
+  // "→ <tab>": the PM session this prompt goes to (a task goes to the pane that owns it).
+  const dest = h("span.muted.small-text");
   const feedback = h("p.feedback", { role: "status", "aria-live": "polite" });
   const dropZone = h(
     "form.prompt-box",
@@ -34,7 +36,7 @@ export function createPrompt(ctx) {
     ta,
     h("div.drop-hint", { "aria-hidden": "true" }, t("prompt.drop")),
     thumbs,
-    h("div.prompt-actions", attachBtn, count, fileInput, h("span.spacer"), sendBtn)
+    h("div.prompt-actions", attachBtn, count, fileInput, h("span.spacer"), dest, sendBtn)
   );
   const histList = h("ol.history");
   c.body.append(items, templates, parentBox, dropZone, feedback, h("h3.section-title", t("prompt.history")), histList);
@@ -171,9 +173,22 @@ export function createPrompt(ctx) {
 
   // -- item / template chips ----------------------------------------------------------------------------
 
+  async function renderDest() {
+    const item = draft.item;
+    try {
+      const r = await api("GET", "/route" + (item ? "?item=" + encodeURIComponent(item) : ""));
+      if (item !== draft.item) return;
+      dest.textContent = r.tab || r.target ? "→ " + (r.tab || r.target) : "";
+      dest.title = r.note || "";
+    } catch (e) {
+      dest.textContent = "";
+    }
+  }
+
   function selectItem(id) {
     draft.item = id || "";
     renderItems();
+    renderDest();
   }
 
   function renderItems() {
@@ -237,6 +252,7 @@ export function createPrompt(ctx) {
           draft.parent = { id: e.id, text: e.text || "" };
           if (e.item) draft.item = String(e.item);
           renderItems();
+          renderDest();
           renderParent();
           ta.focus();
         }, "link-btn")
@@ -273,6 +289,7 @@ export function createPrompt(ctx) {
     via.title = be.problem || "";
     via.classList.toggle("warn", !!be.problem);
     renderItems();
+    renderDest();
     renderTemplates();
     renderParent();
     renderThumbs();

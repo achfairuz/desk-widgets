@@ -201,7 +201,7 @@ def history_view():
 
 class Hub(object):
     TOPICS = {
-        "audit": ("audit.json", "pr-conflicts.json"), "config": ("config.json",), "messages": ("pm-messages.json",),
+        "audit": ("audit.json", "tasks-marketing.json", "tasks-design.json", "pr-conflicts.json"), "config": ("config.json",), "messages": ("pm-messages.json",),
         "history": ("prompt-history.json",), "dialog": ("pm-hook-event.json",), "timer": ("timer-state.json",),
         "sessions": ("pm-sessions.json",),
         "schedule": ("schedule.json",), "agents": ("agent-attention.json",),
@@ -728,6 +728,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(dict(res.as_dict(), ok=True))
         if route == ("GET", "/prompt/history"):
             return self._json({"history": history_view()})
+        if route == ("GET", "/route"):
+            return self._route_preview()
         if route == ("POST", "/prompt"):
             return self._prompt(self._json_body())
         if route == ("POST", "/prompt/images"):
@@ -806,6 +808,14 @@ class Handler(BaseHTTPRequestHandler):
                 raise HTTPError(400, "invalid field")
             r = core.audit_set(iid, field, str(b.get("value") if b.get("value") is not None else ""))
         return self._json(dict(r.as_dict(), ok=True))
+
+    def _route_preview(self):
+        """Where a prompt about ?item= would go right now ("→ <tab>" next to the send button)."""
+        q = parse_qs(urlsplit(self.path).query)
+        item = (q.get("item") or [""])[0].lstrip("#")
+        if item and not ITEM_RE.match(item):
+            raise HTTPError(400, "invalid item")
+        return self._json(backends.routed(item=item)[1])
 
     def _prompt(self, b):
         text = b.get("text") if isinstance(b.get("text"), str) else ""
@@ -901,7 +911,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(mobile.pm_messages((q.get("after") or [""])[0]))
         if route == ("POST", "/pm/send"):
             b = self._json_body()
-            return self._json(mobile.pm_send(b.get("text"), b.get("via"), b.get("target"), dev["id"]))
+            return self._json(mobile.pm_send(b.get("text"), b.get("via"), b.get("target"), dev["id"],
+                                             item=b.get("item")))
         m = re.fullmatch(r"/actions/((?:dlg|perm)-[A-Za-z0-9]{1,40})/answer", p)
         if m and method == "POST":
             return self._json(mobile.answer(m.group(1), self._json_body()))

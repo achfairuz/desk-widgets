@@ -464,6 +464,7 @@ enum PromptReplyPopup {
 struct PromptReplyCard: View {
     @Environment(\.palette) var p
     @ObservedObject var store: PromptStore
+    @ObservedObject var pmSessions = PMSessionStore.shared
     let root: UUID
     var focusOnAppear = false
     @State private var copied = false
@@ -663,6 +664,8 @@ struct PromptReplyCard: View {
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
                     .help("Kirim ke PM (cek kotak input terminal dulu); awalan [Widget Audit \(headerText)]")
             }
+            Text(store.replyLabel(item: item, thread: root)).font(Theme.font(9.5, .semibold)).foregroundStyle(p.inkSoft)
+                .help("Tab tujuan balasan ini")
             statusRow
         }
         .padding(16)
@@ -768,6 +771,8 @@ struct PromptReplyCard: View {
                     .keyboardShortcut(.return, modifiers: .command)
                     .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy)
             }
+            Text(store.replyLabel(item: item, thread: root)).font(Comic.bold(10)).foregroundStyle(Comic.ink.opacity(0.7))
+                .help("Tab tujuan balasan ini")
             statusRow
         }
         .padding(14)

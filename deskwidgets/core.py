@@ -825,8 +825,41 @@ STATUSES = ["belum", "berjalan", "menunggu-pr", "review", "revisi", "hold", "sel
 HOLD_FIELDS = ("holdFrom", "holdReason", "heldAt", "holdTimerSec")
 
 
-def audit_path():
-    return path("audit.json")
+# Each profile has its own task list, same format as audit.json (Sources/AuditWidget.swift AuditStore.fileURL):
+# developer = audit.json (the PM's audit), marketing = tasks-marketing.json, design = tasks-design.json.
+# TASKS_PROFILE picks the file for the audit_* functions below (None = developer); `deskctl audit/task --profile`.
+TASKS_PROFILE = None
+
+
+def tasks_file(profile=None):
+    prof = norm_profile(profile) or "developer"
+    return "audit.json" if prof == "developer" else "tasks-%s.json" % prof
+
+
+def audit_path(profile=None):
+    return path(tasks_file(profile or TASKS_PROFILE))
+
+
+def _cal_key(key):
+    """Calendar event key of a task: another profile's list has its own ids, so its keys get a prefix
+    ("marketing-audit-1") and never touch the developer's audit-1."""
+    f = tasks_file(TASKS_PROFILE)
+    return key if f == "audit.json" else "%s-%s" % (f[len("tasks-"):-len(".json")], key)
+
+
+def _audit_name():
+    return os.path.basename(audit_path())
+
+
+@contextlib.contextmanager
+def tasks_profile(profile):
+    """Run audit_* on the task list of `profile` (developer/marketing/design)."""
+    global TASKS_PROFILE
+    old, TASKS_PROFILE = TASKS_PROFILE, norm_profile(profile) or "developer"
+    try:
+        yield
+    finally:
+        TASKS_PROFILE = old
 
 
 def add_history(it, kind, note="", **extra):
@@ -842,18 +875,88 @@ def add_history(it, kind, note="", **extra):
         e.setdefault(k, v)
     h.append(e)
     it["history"] = h
+    set_owner(it)
+
+
+# The task owner = the PM session (pane) that changed the task last, stored in item["owner"]. A prompt that
+# carries the task's id goes back to that pane (route(item=…); Sources/PMSessions.swift TaskOwners).
+OWNER_KEYS = ("pane", "paneBackend", "tab", "tabId", "workspaceId", "at")
+
+
+def owner_tag(env=None, c=None):
+    """The "owner" record of the PM session running this command; None outside herdr/tmux and for agent
+    sessions (DESKWIDGETS_ROLE other than pm, or a herdr workspace not in pm.workspaces)."""
+    o = origin_from_env(env)
+    if not o:
+        return None
+    env = os.environ if env is None else env
+    role = str(env.get("DESKWIDGETS_ROLE") or "").strip().lower()
+    if role and role != "pm":
+        return None
+    if c is None:
+        try:
+            c = load_config()
+        except DeskError:
+            c = {}
+    t = {"pane": o["pane"], "paneBackend": o["backend"], "at": now_iso()}
+    t.update({k: o[k] for k in ("tabId", "workspaceId") if o.get(k)})
+    tab = ""
+    if o["backend"] == "tmux":
+        tab = _tmux_label(o["pane"], c)
+    else:
+        lay = herdr_layout(c)
+        if lay:
+            tid = lay["panes"].get(o["pane"]) or o.get("tabId") or ""
+            wid = o.get("workspaceId") or o["pane"].split(":")[0]
+            if not pm_workspace_ok(lay["workspaces"].get(wid, ""), pm_rules(c)):
+                return None
+            tab = lay["tabs"].get(tid, "")
+    tab = tab or _known_tab(o)
+    if tab:
+        t["tab"] = tab
+    return t
+
+
+def set_owner(it):
+    t = owner_tag()
+    if t:
+        it["owner"] = t
+
+
+def task_owner(it):
+    """{"backend","pane","tab"} of the PM session that owns the task, or None. Tasks written before "owner"
+    existed: the newest history entry that carries a pane."""
+    if not isinstance(it, dict):
+        return None
+    h = it.get("history") if isinstance(it.get("history"), list) else []
+    for d in [it.get("owner")] + list(reversed(h)):
+        o = hook_origin(d)
+        if o and o["backend"] in ROUTE_BACKENDS:
+            return o
+    return None
+
+
+def item_owner(iid, profile=None):
+    """task_owner() of task `iid` in the task list of `profile` (default: the current one); None when there is no
+    such task."""
+    iid = str(iid or "").lstrip("#")
+    if not iid:
+        return None
+    return task_owner(next((i for i in audit_read(profile)["items"] if str(i.get("id")) == iid), None))
 
 
 def _audit_load():
     p = audit_path()
     if not os.path.exists(p):
+        if tasks_file(TASKS_PROFILE) != "audit.json":
+            return {"title": "Tugas", "items": []}      # a profile's own list starts empty
         raise DeskError("audit.json belum ada (pakai: deskctl audit init <file.json>)", 2)
     try:
         d = load(p)
     except ValueError:
-        raise DeskError("audit.json tidak valid: %s" % p)
+        raise DeskError("%s tidak valid: %s" % (_audit_name(), p))
     if not isinstance(d, dict):
-        raise DeskError("audit.json tidak valid: %s" % p)
+        raise DeskError("%s tidak valid: %s" % (_audit_name(), p))
     return d
 
 
@@ -861,7 +964,7 @@ def _find(data, iid):
     for it in data.get("items", []):
         if str(it.get("id")) == str(iid):
             return it
-    raise DeskError("tugas id %r tidak ada di audit.json" % str(iid))
+    raise DeskError("tugas id %r tidak ada di %s" % (str(iid), _audit_name()))
 
 
 def _save_audit(d):
@@ -879,8 +982,8 @@ def _open_event_key(it, iid, status):
     if it.get("calKey"):
         return it["calKey"]
     if status == "berjalan":
-        return "audit-%s" % iid
-    return "revisi-%s-%d" % (iid, int(it.get("revisions") or 0))
+        return _cal_key("audit-%s" % iid)
+    return _cal_key("revisi-%s-%d" % (iid, int(it.get("revisions") or 0)))
 
 
 def _leave_status(it, iid, status):
@@ -905,9 +1008,10 @@ def _item_timer(it):
     return None
 
 
-def audit_read():
-    """audit.json for display: {title, updatedAt, items, exists}; never raises for a missing file."""
-    p = audit_path()
+def audit_read(profile=None):
+    """audit.json (or the list of `profile`) for display: {title, updatedAt, items, exists}; never raises for a
+    missing file."""
+    p = audit_path(profile)
     if not os.path.exists(p):
         return {"exists": False, "title": "Audit UI", "items": []}
     try:
@@ -915,7 +1019,7 @@ def audit_read():
         if not isinstance(d, dict):
             raise ValueError
     except (OSError, ValueError):
-        return {"exists": True, "error": "audit.json tidak valid", "title": "Audit UI", "items": []}
+        return {"exists": True, "error": "%s tidak valid" % os.path.basename(p), "title": "Audit UI", "items": []}
     items = [i for i in d.get("items", []) if isinstance(i, dict)]
     return {"exists": True, "title": d.get("title") or "Audit UI", "updatedAt": d.get("updatedAt"), "items": items}
 
@@ -932,7 +1036,7 @@ def audit_init(src):
     with locked():
         write_atomic(audit_path(), data)
     done = sum(1 for i in data["items"] if i.get("status") == "selesai")
-    res.say("audit.json dimuat: %d tugas, %d selesai" % (len(data["items"]), done))
+    res.say("%s dimuat: %d tugas, %d selesai" % (_audit_name(), len(data["items"]), done))
     return res
 
 
@@ -977,6 +1081,7 @@ def audit_add(area, task, prio, est, note=""):
               "estimateMin": minutes, "createdAt": now_iso()}
         if note:
             it["note"] = note
+        set_owner(it)
         items.append(it)
         _save_audit(d)
     res.say("audit #%s ditambahkan: %s (%s, estimasi %d menit)" % (iid, task, p, minutes))
@@ -1003,7 +1108,7 @@ def audit_start(iid, wait=True):
     _audit_log(it, "Berjalan")
     timer_command("start", str(est), label)
     res.say("timer: %s menit, label \"%s\"" % (est, label))
-    cal_cmd({"op": "add", "key": "audit-" + str(iid), "title": "[Audit] " + label, "start": it["startedAt"],
+    cal_cmd({"op": "add", "key": _cal_key("audit-" + str(iid)), "title": "[Audit] " + label, "start": it["startedAt"],
              "minutes": est}, res, wait)
     res.data["item"] = it
     return res
@@ -1034,7 +1139,7 @@ def audit_review(iid, pr="", wait=True):
         title += " \u00b7 PR %s" % it["pr"]
     if end_key:
         cal_cmd({"op": "end", "key": end_key}, res, wait)
-    cal_cmd({"op": "add", "kind": "review", "key": "review-%s-%d" % (iid, n), "title": title, "start": now_iso(),
+    cal_cmd({"op": "add", "kind": "review", "key": _cal_key("review-%s-%d" % (iid, n)), "title": title, "start": now_iso(),
              "minutes": 15}, res, wait)
     res.data["item"] = it
     return res
@@ -1065,7 +1170,7 @@ def audit_revise(iid, note, minutes=30, wait=True):
     res.say("timer: %d menit, label \"%s\"" % (mins, label))
     if end_key:
         cal_cmd({"op": "end", "key": end_key}, res, wait)
-    cal_cmd({"op": "add", "kind": "revisi", "key": "revisi-%s-%d" % (iid, n),
+    cal_cmd({"op": "add", "kind": "revisi", "key": _cal_key("revisi-%s-%d" % (iid, n)),
              "title": "[Revisi] #%s %s" % (it.get("id"), it.get("task", "")),
              "notes": note, "start": it["revisionStartedAt"], "minutes": mins}, res, wait)
     res.data["item"] = it
@@ -1213,12 +1318,12 @@ def audit_resume(iid, wait=True):
         if to in ("berjalan", "revisi"):
             if to == "berjalan":
                 full = int(float(it.get("estimateMin") or 30))
-                label, kind, key = task, "audit", "audit-%s-%d" % (iid, n)
+                label, kind, key = task, "audit", _cal_key("audit-%s-%d" % (iid, n))
                 title = "[Audit] " + task
             else:
                 full = int(float(it.get("revisionMin") or 30))
                 label, kind = "Revisi " + task, "revisi"
-                key = "revisi-%s-%d-%d" % (iid, int(it.get("revisions") or 0), n)
+                key = _cal_key("revisi-%s-%d-%d" % (iid, int(it.get("revisions") or 0), n))
                 title = "[Revisi] " + task
             mins = (left / 60.0) if left and left > 0 else float(full)
             it["calKey"] = key
@@ -1249,7 +1354,7 @@ def audit_resync(wait=True):
         if not start or start.date() != today or st == "belum":
             continue
         title = "[Audit] #%s %s" % (iid, it.get("task", ""))
-        cmd = {"op": "add", "kind": "audit", "key": "audit-" + iid, "title": title, "start": start.isoformat()}
+        cmd = {"op": "add", "kind": "audit", "key": _cal_key("audit-" + iid), "title": title, "start": start.isoformat()}
         if st == "berjalan":
             cmd.update({"minutes": int(float(it.get("estimateMin") or 30)), "ifMissing": True})
             cmds.append(("# ", "audit #%s: berjalan, pastikan acara ada" % iid))
@@ -1301,6 +1406,8 @@ def audit_set(iid, field, value):
             it[field] = now_iso()
         else:
             it[field] = value
+        if field != "owner":
+            set_owner(it)
         _save_audit(d)
     res.say("audit #%s: %s = %r" % (iid, field, it.get(field)))
     res.data["item"] = it
@@ -1310,14 +1417,16 @@ def audit_set(iid, field, value):
 MANUAL_STATUSES = ("belum", "berjalan", "selesai")
 
 
-def audit_manual_status(iid, status):
+def audit_manual_status(iid, status, profile=None):
     """Manual task mode (Marketing / Design profiles; port of ManualTasks.setStatus in Sources/TaskManual.swift):
-    belum | berjalan | selesai with the same time fields and history as deskctl, but no timer and no calendar."""
+    belum | berjalan | selesai with the same time fields and history as deskctl, but no timer and no calendar.
+    `profile` picks that profile's list without touching TASKS_PROFILE (the server is multi-threaded)."""
     res = Result()
     if status not in MANUAL_STATUSES:
         raise DeskError("status harus salah satu dari: %s" % ", ".join(MANUAL_STATUSES))
     with locked():
-        d = _audit_load()
+        p = audit_path(profile)
+        d = load(p) if profile and os.path.exists(p) else _audit_load()
         it = _find(d, iid)
         if str(it.get("status") or "belum").lower() != status:
             for k in HOLD_FIELDS + ("calKey",):
@@ -1336,7 +1445,8 @@ def audit_manual_status(iid, status):
                 it.pop("startedAt", None)
                 it.pop("finishedAt", None)
                 add_history(it, "belum")
-            _save_audit(d)
+            d["updatedAt"] = now_iso()
+            write_atomic(p, d)
     res.say("audit #%s: %s" % (iid, status))
     res.data["item"] = it
     return res
@@ -1765,9 +1875,13 @@ def notify(title, body="", item="", url="", env_origin=True):
         m["url"] = url
     o = origin_from_env() if env_origin else None
     if o:
-        # The session that sent the news becomes the active one; a reply to this message goes back to its pane.
+        # The session that sent the news becomes the active one (only a PM session: pm_session_check); a reply to
+        # this message goes back to its pane.
+        sess = None
         try:
-            sess = session_touch(o, "notify")
+            ok, _, role, ws = pm_session_check(o, os.environ, os.getcwd())
+            if ok:
+                sess = session_touch(o, "notify", os.getcwd(), role=role, workspace=ws)
         except Exception:
             sess = None
         m.update({"pane": o["pane"], "paneBackend": o["backend"]})
@@ -2064,6 +2178,37 @@ def pane_alive(backend, pane, c=None):
     return None
 
 
+SHELLS = ("sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh", "pwsh", "powershell", "cmd", "login")
+
+
+def pane_claude(backend, pane, c=None):
+    """True/False when the pane is known to hold / not hold a Claude session; None when it cannot be checked.
+    herdr: the agent detected in the pane. tmux: Claude Code names its process after its version, so any
+    foreground command that is not a plain shell counts."""
+    if not pane:
+        return False
+    if backend == "herdr":
+        r, code = herdr_json(["pane", "get", pane], c)
+        if r is not None:
+            p = r.get("pane") if isinstance(r.get("pane"), dict) else {}
+            return p.get("agent") == "claude"
+        return False if code in ("pane_not_found", "not_found", "invalid_pane", "invalid_target") else None
+    if backend == "tmux":
+        if os.environ.get("DESKWIDGETS_DRY_RUN", "").strip().lower() in ("1", "true", "yes", "on"):
+            return None
+        exe = tmux_exe(c)
+        if not exe:
+            return None
+        st, out, _ = _run_quiet([exe, "display-message", "-p", "-t", pane, "#{pane_id} #{pane_current_command}"])
+        if st is None:
+            return None
+        parts = out.split()
+        if st != 0 or len(parts) < 2:
+            return False
+        return parts[1].lstrip("-").lower() not in SHELLS
+    return None
+
+
 def herdr_layout(c=None):
     """{"panes": {pane_id: tab_id}, "tabs": {tab_id: label}, "workspaces": {ws_id: label}} or None."""
     panes, _ = herdr_json(["pane", "list"], c)
@@ -2092,10 +2237,80 @@ def _tmux_label(pane, c=None):
     return out.strip() if st == 0 else ""
 
 
-def sessions_read():
+# Which sessions are PM sessions (same rules in Sources/PMSessions.swift PMRules):
+# - pm.workspaces (default ["pm"], [] = any): a herdr pane in another workspace (stack/app/bot, where programmer
+#   and github agents run) never counts, whatever its cwd or DESKWIDGETS_ROLE. A pane known to be in one of these
+#   workspaces always counts: PM sessions `cd` into repos and worktrees.
+# - DESKWIDGETS_ROLE=pm (recorded as "role": "pm") counts; any other role never does.
+# - Only when the workspace is unknown (tmux, pm.workspaces []): pm.cwd (a path or a list), and the session cwd
+#   must be EXACTLY one of them (every worktree lives below the home folder). Without pm.cwd: pm.acceptAllSessions.
+DEFAULT_PM_WORKSPACES = ["pm"]
+
+
+def _str_list(v):
+    if isinstance(v, str):
+        v = [v]
+    return [x.strip() for x in v if isinstance(x, str) and x.strip()] if isinstance(v, list) else []
+
+
+def _real(p):
+    return os.path.normcase(os.path.realpath(os.path.expanduser(p)))
+
+
+def pm_rules(c=None):
+    """{"cwds": [realpath…], "workspaces": [lowercase…] ([] = any), "acceptAll": bool} from config pm.*."""
+    if c is None:
+        try:
+            c = load_config()
+        except DeskError:
+            c = {}
+    pm = c.get("pm") if isinstance(c.get("pm"), dict) else {}
+    ws = pm.get("workspaces", DEFAULT_PM_WORKSPACES)
+    return {"cwds": [_real(x) for x in _str_list(pm.get("cwd"))],
+            "workspaces": [x.lower() for x in _str_list(ws)],
+            "acceptAll": bool(pm.get("acceptAllSessions"))}
+
+
+def pm_workspace_ok(name, rules):
+    """False only when the workspace name is known and not one of pm.workspaces."""
+    return not (name and rules["workspaces"] and str(name).strip().lower() not in rules["workspaces"])
+
+
+def pm_workspace_listed(name, rules):
+    """True when the workspace name is known and one of pm.workspaces."""
+    return bool(name) and str(name).strip().lower() in rules["workspaces"]
+
+
+def pm_cwd_ok(cwd, rules, role=""):
+    if role:
+        return role == "pm"
+    if rules["cwds"]:
+        return bool(cwd) and _real(cwd) in rules["cwds"]
+    return rules["acceptAll"]
+
+
+def pm_session_ok(s, rules):
+    """A pm-sessions.json entry still counts as a PM session under the current rules?"""
+    if not pm_workspace_ok(s.get("workspace"), rules):
+        return False
+    if s.get("role") == "pm" or pm_workspace_listed(s.get("workspace"), rules):
+        return True
+    if rules["cwds"]:
+        return pm_cwd_ok(s.get("cwd") or "", rules)
+    return True             # recorded while the rules accepted it (acceptAllSessions / older entry)
+
+
+def _sessions_valid(ss, rules):
+    return [s for s in ss if isinstance(s, dict) and s.get("pane") and s.get("backend") in ROUTE_BACKENDS
+            and pm_session_ok(s, rules)]
+
+
+def sessions_read(c=None):
+    """PM sessions, newest first. Entries that break the PM rules (agent panes, other workspaces, a cwd that is
+    not exactly pm.cwd) are left out; the next session_touch drops them from the file."""
     d = load_or(sessions_path(), {})
     ss = d.get("sessions") if isinstance(d, dict) and isinstance(d.get("sessions"), list) else []
-    return [s for s in ss if isinstance(s, dict) and s.get("pane") and s.get("backend") in ROUTE_BACKENDS]
+    return _sessions_valid(ss, pm_rules(c))
 
 
 def session_label(s):
@@ -2125,10 +2340,12 @@ def origin_tag(env=None):
     return t
 
 
-def session_touch(origin, event, cwd="", session_id="", c=None):
-    """Mark a PM session as the active one (newest first); refresh tab labels and drop panes that are gone."""
+def session_touch(origin, event, cwd="", session_id="", c=None, role="", workspace=""):
+    """Mark a PM session as the active one (newest first); refresh tab labels and drop panes that are gone, and
+    entries that are not PM sessions under the current rules (pm_session_ok)."""
     if not origin or not origin.get("pane") or origin.get("backend") not in ROUTE_BACKENDS:
         return None
+    rules = pm_rules(c)
     lay = herdr_layout(c) if origin["backend"] == "herdr" or any(
         s.get("backend") == "herdr" for s in sessions_read()) else None
     tlabel = _tmux_label(origin["pane"], c) if origin["backend"] == "tmux" else ""
@@ -2136,11 +2353,18 @@ def session_touch(origin, event, cwd="", session_id="", c=None):
         d = load_or(sessions_path(), {})
         if not isinstance(d, dict):
             d = {}
-        old = [s for s in (d.get("sessions") if isinstance(d.get("sessions"), list) else [])
+        raw = [s for s in (d.get("sessions") if isinstance(d.get("sessions"), list) else [])
                if isinstance(s, dict) and s.get("pane") and s.get("backend") in ROUTE_BACKENDS]
-        prev = next((s for s in old if s["pane"] == origin["pane"] and s["backend"] == origin["backend"]), {})
+        prev = next((s for s in raw if s["pane"] == origin["pane"] and s["backend"] == origin["backend"]), {})
+        old = [s for s in raw if s is prev or pm_session_ok(s, rules)]
         e = dict(prev)
         e.update({"pane": origin["pane"], "backend": origin["backend"], "at": now_iso(), "event": event or ""})
+        if role == "pm":
+            e["role"] = "pm"
+        else:
+            e.pop("role", None)
+        if workspace:
+            e["workspace"] = workspace
         for k in ("tabId", "workspaceId"):
             if origin.get(k):
                 e[k] = origin[k]
@@ -2152,7 +2376,7 @@ def session_touch(origin, event, cwd="", session_id="", c=None):
             e["tab"] = tlabel
         rest = [s for s in old if s is not prev]
         out = []
-        for s in [e] + rest:
+        for i, s in enumerate([e] + rest):
             if s["backend"] == "herdr" and lay is not None and s["pane"] in lay["panes"]:
                 s = dict(s)
                 tid = lay["panes"][s["pane"]] or s.get("tabId") or ""
@@ -2164,8 +2388,10 @@ def session_touch(origin, event, cwd="", session_id="", c=None):
                 if wid and lay["workspaces"].get(wid):
                     s["workspaceId"] = wid
                     s["workspace"] = lay["workspaces"][wid]
-            elif s["backend"] == "herdr" and lay is not None and s is not e:
+            elif s["backend"] == "herdr" and lay is not None and i > 0:
                 continue                                       # pane closed
+            if i > 0 and not pm_session_ok(s, rules):
+                continue                                       # workspace label now known: not a PM workspace
             out.append(s)
         d["sessions"] = out[:SESSIONS_LIMIT]
         write_atomic(sessions_path(), d)
@@ -2175,24 +2401,28 @@ def session_touch(origin, event, cwd="", session_id="", c=None):
 def sessions_prune(c=None, alive=None):
     """Drop sessions whose pane is gone (herdr pane list / tmux). Returns the remaining list."""
     alive = alive or (lambda b, p: pane_alive(b, p, c))
-    ss = sessions_read()
+    ss = sessions_read(c)
     gone = [s for s in ss if alive(s["backend"], s["pane"]) is False]
-    if not gone:
-        return ss
+    keys = set((s["backend"], s["pane"]) for s in gone)
+    rules = pm_rules(c)
     with locked():
         d = load_or(sessions_path(), {})
         cur = d.get("sessions") if isinstance(d, dict) and isinstance(d.get("sessions"), list) else []
-        keys = set((s["backend"], s["pane"]) for s in gone)
-        d = d if isinstance(d, dict) else {}
-        d["sessions"] = [s for s in cur if isinstance(s, dict) and (s.get("backend"), s.get("pane")) not in keys]
-        write_atomic(sessions_path(), d)
+        keep = [s for s in _sessions_valid(cur, rules) if (s.get("backend"), s.get("pane")) not in keys]
+        if len(keep) != len(cur):         # also drops entries that are not PM sessions (pm_session_ok)
+            d = d if isinstance(d, dict) else {}
+            d["sessions"] = keep
+            write_atomic(sessions_path(), d)
     return [s for s in ss if (s["backend"], s["pane"]) not in keys]
 
 
-def route(c=None, origin=None, pick=None, alive=None):
+def route(c=None, origin=None, pick=None, alive=None, owner=None, claude=None):
     """Where to send text. Returns {"backend","target","source","tab","note"}.
 
-    source: "origin" (the pane that asked: popup / message / prompt reply), "picked" (session chosen in the
+    `owner` (item_owner(): the text is about a task) wins over origin and pick while its pane still holds a
+    Claude session; otherwise the other rules apply and `note` says why.
+
+    source: "owner", "origin" (the pane that asked: popup / message / prompt reply), "picked" (session chosen in the
     Prompt widget), "active" (PM session used last), "fixed" (terminal.follow = fixed) or "config"
     (terminal.target, nothing recorded yet). `note` explains a fallback (origin pane gone).
     """
@@ -2200,15 +2430,28 @@ def route(c=None, origin=None, pick=None, alive=None):
     e = eff(c)
     alive = alive or (lambda b, p: pane_alive(b, p, c))
     note = None
+    gone = None
+    if isinstance(owner, dict) and owner.get("pane") and (owner.get("backend") or "herdr") in ROUTE_BACKENDS:
+        wb = owner.get("backend") or "herdr"
+        if (claude or (lambda b, p: pane_claude(b, p, c)))(wb, owner["pane"]) is not False:
+            tab = next((session_label(s) for s in sessions_read(c) if s["pane"] == owner["pane"]), "")
+            return {"backend": wb, "target": owner["pane"], "source": "owner",
+                    "tab": tab or owner.get("tab") or "", "note": None}
+        gone = "tab pemilik tugas %s sudah tidak berisi sesi Claude" % (
+            ("%s (%s)" % (owner["tab"], owner["pane"])) if owner.get("tab") else owner["pane"])
+        if isinstance(origin, dict) and origin.get("pane") == owner["pane"]:
+            origin = None
     if isinstance(origin, dict) and origin.get("pane"):
         ob = origin.get("backend") or origin.get("paneBackend") or "herdr"
         if ob in ROUTE_BACKENDS:
             if alive(ob, origin["pane"]) is not False:
                 return {"backend": ob, "target": origin["pane"], "source": "origin",
-                        "tab": origin.get("tab") or "", "note": None}
+                        "tab": origin.get("tab") or "",
+                        "note": ("%s — dikirim ke %s" % (gone, origin.get("tab") or origin["pane"])) if gone else None}
             note = "pane asal %s sudah tidak ada" % (
                 ("%s (%s)" % (origin["tab"], origin["pane"])) if origin.get("tab") else origin["pane"])
-    ss = sessions_read()
+    note = "; ".join(x for x in (gone, note) if x) or None
+    ss = sessions_read(c)
     cands = []
     if pick:
         cands += [("picked", s) for s in ss if s["pane"] == pick]
@@ -2293,6 +2536,36 @@ def _hook_matches(e, sid, pane):
     return True
 
 
+def herdr_workspace_label(wid, c=None):
+    """Label of herdr workspace `wid` ("pm", "stack", …); "" when unknown or herdr cannot be asked."""
+    if not wid:
+        return ""
+    r, _ = herdr_json(["workspace", "list"], c)
+    for w in (r or {}).get("workspaces") or []:
+        if isinstance(w, dict) and w.get("workspace_id") == wid:
+            return str(w.get("label") or "")
+    return ""
+
+
+def pm_session_check(origin, env, cwd, c=None):
+    """(ok, reason, role, workspace label) for the session that runs a hook / notify (rules: pm_rules)."""
+    rules = pm_rules(c)
+    role = str(env.get("DESKWIDGETS_ROLE") or "").strip().lower()
+    if role and role != "pm":
+        return False, "DESKWIDGETS_ROLE=%s" % role, role, ""
+    ws = ""
+    if origin and origin.get("backend") == "herdr" and rules["workspaces"]:
+        wid = origin.get("workspaceId") or (origin["pane"].split(":")[0] if ":" in origin["pane"] else "")
+        ws = herdr_workspace_label(wid, c)
+        if not pm_workspace_ok(ws, rules):
+            return False, "workspace %s" % ws, role, ws
+        if pm_workspace_listed(ws, rules):
+            return True, "", role, ws
+    if not pm_cwd_ok(cwd, rules, role):
+        return False, ("cwd bukan pm.cwd" if rules["cwds"] else "pm.cwd kosong"), role, ws
+    return True, "", role, ws
+
+
 def hook(raw, clear=False, env=None, cwd=None):
     """Handle one Claude Code hook event (JSON text). Never raises; prints nothing."""
     env = os.environ if env is None else env
@@ -2308,31 +2581,32 @@ def hook(raw, clear=False, env=None, cwd=None):
     if not isinstance(h, dict):
         h = {}
     cwd = h.get("cwd") or cwd or os.getcwd()
-    # Only the PM session: env DESKWIDGETS_ROLE (pm = yes, anything else = no), or cwd inside config pm.cwd,
-    # or pm.acceptAllSessions = true.
+    event = h.get("hook_event_name") or ""
+    if event not in ACTIVE_EVENTS and not os.path.exists(ev):
+        return                      # PostToolUse / Stop with no popup open: nothing to do (no herdr call)
     try:
         c = load_config()
-        pm = eff(c)["pm"]
     except DeskError:
-        c, pm = {}, {}
-    role = env.get("DESKWIDGETS_ROLE", "").strip().lower()
-    cwds = [os.path.realpath(os.path.expanduser(x)) for x in (pm.get("cwd") or []) if isinstance(x, str) and x]
-    rc = os.path.realpath(cwd)
-    if role:
-        ok = role == "pm"
-    elif cwds:
-        ok = any(_inside(rc, x) for x in cwds)
-    else:
-        ok = bool(pm.get("acceptAllSessions"))
-    event = h.get("hook_event_name") or ""
+        c = {}
+    ok, why, role, ws = pm_session_check(origin, env, cwd, c)
     if not ok:
-        _hook_log("abaikan %s dari %s (bukan sesi PM)" % (event or "?", cwd))
+        _hook_log("abaikan %s dari %s (bukan sesi PM: %s)" % (event or "?", cwd, why))
         return
     sid = h.get("session_id") or ""
+    msg = str(h.get("message") or "")
+    typ = h.get("notification_type") or ""
+    if event == "Notification" and not typ:
+        l = msg.lower()
+        typ = "permission_prompt" if "permission" in l else ("idle_prompt" if "waiting for your input" in l else "other")
+    # Only a permission request is a popup. idle_prompt ("Claude is waiting for your input", sent a minute after
+    # every answer) and other notifications are logged only, and do not make the session the active one.
+    if event == "Notification" and typ != "permission_prompt":
+        _hook_log("catat %s%s (tanpa popup): %s" % (typ, (" pane " + origin["pane"]) if origin else "", msg[:80]))
+        return
     sess = None
     if origin and event in ACTIVE_EVENTS:
         try:
-            sess = session_touch(origin, event, cwd, sid, c)
+            sess = session_touch(origin, event, cwd, sid, c, role=role, workspace=ws)
         except Exception as e:  # never disturb the session
             _hook_log("sesi PM tidak tercatat: %s" % e)
     if clear or (event and event != "Notification"):
@@ -2345,14 +2619,13 @@ def hook(raw, clear=False, env=None, cwd=None):
                 _hook_write(keep)
                 _hook_log("tutup popup (%s)%s" % (event or "clear", (" pane " + origin["pane"]) if origin else ""))
         return
-    msg = str(h.get("message") or "")
-    typ = h.get("notification_type") or ""
-    if not typ:
-        l = msg.lower()
-        typ = "permission_prompt" if "permission" in l else ("idle_prompt" if "waiting for your input" in l else "other")
     e = {"id": uuid.uuid4().hex[:12], "at": now_iso(), "type": typ, "message": msg, "cwd": cwd}
     if sid:
         e["session"] = sid
+    if role == "pm":
+        e["role"] = "pm"
+    if ws:
+        e["workspace"] = ws
     if origin:
         e["pane"] = origin["pane"]
         e["paneBackend"] = origin["backend"]
@@ -2378,18 +2651,22 @@ def _hook_dialog_from(obj, can_send_keys, pending=0):
     at = parse_iso(obj.get("at"))
     if not at or (datetime.datetime.now().astimezone() - at).total_seconds() >= HOOK_MAX_AGE:
         return None
-    typ = obj.get("type") or ""
     msg = obj.get("message") or ""
     where = os.path.basename(str(obj.get("cwd") or "").rstrip("/\\")) or None
     extra = {"pane": obj.get("pane") or None, "tab": obj.get("tab") or None, "pending": pending}
-    if typ == "permission_prompt" or "permission" in msg.lower():
-        return dict({"id": obj["id"], "kind": "permission", "title": where, "question": msg or None,
-                     "options": [{"id": "allow", "label": "allow"}] if can_send_keys else [],
-                     "canCancel": bool(can_send_keys), "canReply": False,
-                     "answerInTerminal": not can_send_keys, "at": obj.get("at")}, **extra)
-    return dict({"id": obj["id"], "kind": "question", "title": where, "question": msg or None,
-                 "options": [], "canCancel": bool(can_send_keys), "canReply": True,
-                 "answerInTerminal": False, "at": obj.get("at")}, **extra)
+    if not hook_is_permission(obj):
+        return None             # idle_prompt and other notifications never pop up (older files may still hold one)
+    return dict({"id": obj["id"], "kind": "permission", "title": where, "question": msg or None,
+                 "options": [{"id": "allow", "label": "allow"}] if can_send_keys else [],
+                 "canCancel": bool(can_send_keys), "canReply": False,
+                 "answerInTerminal": not can_send_keys, "at": obj.get("at")}, **extra)
+
+
+def hook_is_permission(obj):
+    """Only a permission request is a popup: type permission_prompt (an event without a type: "permission" in
+    the message)."""
+    typ = str(obj.get("type") or "")
+    return typ == "permission_prompt" if typ else "permission" in str(obj.get("message") or "").lower()
 
 
 def hook_dialog(can_send_keys, can_read=False):
@@ -2420,7 +2697,9 @@ def hook_dialogs(can_send_keys, c=None):
             c = {}
     if isinstance(c.get("pm"), dict) and c["pm"].get("hookPopups", "auto") == "off":
         return []
-    return [d for d in (_hook_dialog_from(e, can_send_keys) for e in hook_events()) if d]
+    rules = pm_rules(c)
+    evs = [e for e in hook_events() if pm_session_ok(e, rules)]
+    return [d for d in (_hook_dialog_from(e, can_send_keys) for e in evs) if d]
 
 
 def hook_clear(event_id):

@@ -13,7 +13,7 @@ import unittest
 from helpers import DESKCTL, DataDirTest, ServerTest
 from test_agents import PROCEED, FakeHerdr, pane
 
-from deskwidgets import agents, core, mobile, qr
+from deskwidgets import agents, backends, core, mobile, qr
 
 
 class MobileServerTest(ServerTest):
@@ -255,13 +255,53 @@ class DataTest(MobileServerTest):
 
     def test_task_status_manual_profiles(self):
         mobile.set_profile("marketing")
+        self.assertEqual(self.m("GET", "/tasks")[1]["items"], [])          # its own list, not audit.json
+        self.write_json("tasks-marketing.json", {"title": "Konten", "items": [
+            {"id": "1", "area": "IG", "task": "Post the promo", "status": "belum"}]})
+        self.assertEqual(self.m("GET", "/tasks")[1]["items"][0]["title"], "Post the promo")
         st, t = self.m("POST", "/tasks/1/status", {"status": "berjalan"})
         self.assertEqual((st, t["status"]), (200, "berjalan"))
         self.assertEqual(core.timer_state()["state"], "idle")             # manual mode: no timer
         self.assertEqual(self.m("POST", "/tasks/1/status", {"status": "selesai"})[1]["status"], "selesai")
-        self.assertIn("finishedAt", self.read_json("audit.json")["items"][0])
+        self.assertIn("finishedAt", self.read_json("tasks-marketing.json")["items"][0])
+        self.assertEqual(self.read_json("audit.json")["items"][0]["status"], "belum")
+        self.assertEqual(self.m("GET", "/home")[1]["tasksSummary"]["selesai"], 1)
         st, r = self.m("POST", "/tasks/1/status", {"status": "review"})
         self.assertEqual((st, r["error"]), (400, "bad_status"))
+
+    def owned_by(self, name, pane):
+        d = self.read_json(name)
+        d["items"][0]["owner"] = {"pane": pane, "paneBackend": "tmux", "tab": "bug"}
+        self.write_json(name, d)
+
+    def test_pm_send_about_a_task_goes_to_its_owner(self):
+        self.owned_by("audit.json", "%9")
+        st, r = self.m("POST", "/pm/send", {"text": "Sudah sampai mana?", "item": "#1"})
+        self.assertEqual((st, r["pane"], r["label"]), (200, "%9", "bug"))
+        self.assertIn("-t %9", self.dry_log())
+        self.assertIn("[Widget Audit #1] Sudah sampai mana?", self.dry_log())
+        self.assertEqual(core.history_read()[-1]["item"], "1")
+        mine = self.m("GET", "/pm/messages")[1]["items"][0]
+        self.assertEqual((mine["item"], mine["pane"]), ("1", "%9"))
+        core.reply("Hampir selesai", "1", env_origin=False)
+        self.assertEqual(self.m("GET", "/pm/messages")[1]["items"][-1]["item"], "1")
+        # without a task (or an unknown one) the usual target
+        self.assertEqual(self.m("POST", "/pm/send", {"text": "halo"})[1]["pane"], "pm:0.0")
+        self.assertEqual(self.m("POST", "/pm/send", {"text": "halo", "item": "77"})[1]["pane"], "pm:0.0")
+        self.assertEqual(self.m("POST", "/pm/send", {"text": "x", "item": "1; rm"})[0], 400)
+
+    def test_pm_send_item_uses_the_list_of_the_active_profile(self):
+        self.owned_by("audit.json", "%9")
+        self.write_json("tasks-design.json", {"items": [{"id": "1", "task": "Poster", "status": "belum"}]})
+        self.owned_by("tasks-design.json", "%4")
+        mobile.set_profile("design")
+        self.assertEqual(self.m("POST", "/pm/send", {"text": "Posternya?", "item": "1"})[1]["pane"], "%4")
+
+    def test_dialog_reply_about_a_task_goes_to_its_owner_but_keys_do_not(self):
+        self.owned_by("audit.json", "%9")
+        d = {"id": "x", "pane": "%7", "paneBackend": "tmux"}
+        self.assertEqual(backends.answer_dialog(d, "reply", "ya", "1")[1]["target"], "%9")
+        self.assertEqual(backends.answer_dialog(d, "allow", "", "1")[1]["target"], "%7")
 
     def test_pm_send_and_messages(self):
         st, r = self.m("POST", "/pm/send", {"text": "Status #46?", "via": "voice"})
@@ -320,35 +360,25 @@ class DataTest(MobileServerTest):
             raw["notification_type"] = typ
         core.hook(json.dumps(raw), env={"DESKWIDGETS_ROLE": "pm", "TMUX_PANE": "%7"}, cwd=self.home)
 
-    def test_pm_question_action_and_answer(self):
-        self.hook_question()
-        acts = self.m("GET", "/home")[1]["actions"]
-        self.assertEqual(len(acts), 1)
-        a = acts[0]
-        self.assertEqual((a["kind"], a["title"], a["canReply"]), ("pmQuestion", "Mau lanjut deploy?", True))
-        self.assertTrue(a["id"].startswith("dlg-"))
-        self.assertEqual([o["id"] for o in a["options"]], ["cancel"])
-        st, r = self.m("POST", "/actions/%s/answer" % a["id"], {})
-        self.assertEqual(st, 400)
-        st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"text": "ya, lanjut"})
-        self.assertEqual((st, r["sent"], r["pane"]), (200, "reply", "%7"))
-        log = self.dry_log()
-        self.assertIn("ya, lanjut", log)
-        self.assertIn("-t %7", log)                                        # the pane that asked
+    def test_only_permission_requests_are_actions(self):
+        self.hook_question()                       # a plain notification (idle etc.) never asks the phone
         self.assertEqual(self.m("GET", "/home")[1]["actions"], [])
-        st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"text": "lagi"})
-        self.assertEqual((st, r["error"]), (409, "gone"))
 
     def test_pm_permission_action(self):
         self.hook_question("Claude needs your permission to use Bash", "permission_prompt")
         a = self.m("GET", "/home")[1]["actions"][0]
+        self.assertEqual((a["kind"], a["title"]), ("pmQuestion", "Claude needs your permission to use Bash"))
+        self.assertTrue(a["id"].startswith("dlg-"))
         self.assertEqual([o["id"] for o in a["options"]], ["allow", "cancel"])
         self.assertFalse(a["canReply"])
         st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"text": "teks"})
         self.assertEqual(st, 400)
         st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "allow"})
-        self.assertEqual((st, r["sent"]), (200, "allow"))
-        self.assertIn("send-keys -t %7 Enter", self.dry_log())
+        self.assertEqual((st, r["sent"], r["pane"]), (200, "allow", "%7"))
+        self.assertIn("send-keys -t %7 Enter", self.dry_log())              # the pane that asked
+        self.assertEqual(self.m("GET", "/home")[1]["actions"], [])
+        st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "allow"})
+        self.assertEqual((st, r["error"]), (409, "gone"))
 
     def test_timer(self):
         st, t = self.m("POST", "/timer", {"action": "start", "minutes": 15, "label": "Fokus"})
@@ -386,7 +416,7 @@ class DataTest(MobileServerTest):
         self.m("POST", "/pm/send", {"text": "halo"})
         while b"event: pm" not in buf and time.time() < deadline:
             buf += s.recv(4096)
-        self.hook_question()
+        self.hook_question("Claude needs your permission to use Bash", "permission_prompt")
         while b"event: action" not in buf and time.time() < deadline:
             buf += s.recv(4096)
         core.timer_command("start", 5, "x")

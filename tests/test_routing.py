@@ -10,9 +10,11 @@ from deskwidgets import backends, core
 class FakeHerdr(object):
     """Stands in for `herdr pane list / tab list / workspace list / pane get` (core.herdr_json)."""
 
-    def __init__(self, panes):
+    def __init__(self, panes, workspaces=None):
         self.panes = dict(panes)            # pane_id -> (tab_id, tab label)
+        self.workspaces = dict(workspaces or {"w1": "pm"})
         self.calls = []
+        self.shells = set()                 # panes without a Claude session
 
     def __call__(self, args, c=None):
         self.calls.append(list(args))
@@ -22,9 +24,11 @@ class FakeHerdr(object):
             return {"tabs": [{"tab_id": t, "label": l, "workspace_id": t.split(":")[0]}
                              for _, (t, l) in self.panes.items()]}, None
         if args[:2] == ["workspace", "list"]:
-            return {"workspaces": [{"workspace_id": "w1", "label": "pm"}]}, None
+            return {"workspaces": [{"workspace_id": k, "label": v} for k, v in self.workspaces.items()]}, None
         if args[:2] == ["pane", "get"]:
-            return ({"pane": {"pane_id": args[2]}}, None) if args[2] in self.panes else (None, "pane_not_found")
+            if args[2] not in self.panes:
+                return None, "pane_not_found"
+            return {"pane": {"pane_id": args[2], "agent": None if args[2] in self.shells else "claude"}}, None
         return None, None
 
 
@@ -62,7 +66,11 @@ class RoutingTest(DataDirTest):
         self.assertEqual([s["pane"] for s in ss], ["w1:p34"])
         self.assertEqual(ss[0]["tab"], "widget")
         self.assertEqual(ss[0]["workspace"], "pm")
+        # idle_prompt: logged only, no popup, and the session does not become the active one.
         self.hook("Notification", "w1:p40", message="Claude is waiting for your input")
+        self.assertEqual([s["pane"] for s in core.sessions_read()], ["w1:p34"])
+        self.assertFalse(os.path.exists(core.hook_event_path()))
+        self.hook("Notification", "w1:p40", message="Claude needs your permission to use Bash")
         self.assertEqual([s["pane"] for s in core.sessions_read()], ["w1:p40", "w1:p34"])
         ev = self.read_json("pm-hook-event.json")
         self.assertEqual((ev["pane"], ev["tab"]), ("w1:p40", "audit"))
@@ -78,11 +86,11 @@ class RoutingTest(DataDirTest):
 
     def test_popups_of_two_sessions_do_not_mix(self):
         self.hook("Notification", "w1:p34", message="Claude needs your permission to use Bash")
-        self.hook("Notification", "w1:p40", message="Claude is waiting for your input")
+        self.hook("Notification", "w1:p40", message="Claude needs your permission to use Edit")
         evs = core.hook_events()
         self.assertEqual([e["pane"] for e in evs], ["w1:p34", "w1:p40"])
         d = core.hook_dialog(True)
-        self.assertEqual((d["pane"], d["kind"], d["pending"]), ("w1:p40", "question", 1))
+        self.assertEqual((d["pane"], d["kind"], d["pending"]), ("w1:p40", "permission", 1))
         # Stop in the widget session closes only its own popup.
         self.hook("Stop", "w1:p34", clear=True)
         self.assertEqual([e["pane"] for e in core.hook_events()], ["w1:p40"])
@@ -91,8 +99,8 @@ class RoutingTest(DataDirTest):
         self.assertFalse(os.path.exists(core.hook_event_path()))
 
     def test_old_single_event_file_still_read(self):
-        self.write_json("pm-hook-event.json", {"id": "abc", "at": core.now_iso(), "type": "idle_prompt",
-                                               "message": "waiting", "cwd": "/tmp/pm"})
+        self.write_json("pm-hook-event.json", {"id": "abc", "at": core.now_iso(), "type": "permission_prompt",
+                                               "message": "needs permission", "cwd": "/tmp/pm"})
         d = core.hook_dialog(True)
         self.assertEqual((d["id"], d["pane"]), ("abc", None))
         self.assertTrue(core.hook_clear("abc"))
@@ -241,15 +249,15 @@ class RoutingServerTest(ServerTest):
         self.assertEqual(body["entry"]["pane"], "w1:p34")
         self.assertIn("agent prompt w1:p34", self.log())
         # Popup from another session: the answer goes to that pane.
-        core.hook(json.dumps({"hook_event_name": "Notification", "message": "Claude is waiting for your input",
+        core.hook(json.dumps({"hook_event_name": "Notification", "message": "Claude needs your permission to use Bash",
                               "session_id": "b"}), env=herdr_env("w1:p40"))
         st, body, _ = self.request("GET", "/api/dialog")
         d = body["dialog"]
         self.assertEqual((d["pane"], d["tab"]), ("w1:p40", "audit"))
-        st, body, _ = self.request("POST", "/api/dialog/answer", {"id": d["id"], "action": "reply", "text": "ya lanjut"})
+        st, body, _ = self.request("POST", "/api/dialog/answer", {"id": d["id"], "action": "allow"})
         self.assertEqual(st, 200)
         self.assertEqual(body["route"]["target"], "w1:p40")
-        self.assertIn("agent prompt w1:p40 'ya lanjut'", self.log())
+        self.assertIn("w1:p40", self.log())
         self.assertNotIn("w1:p2E", self.log())
 
     def test_reply_in_thread_goes_to_first_prompt_pane(self):
@@ -273,3 +281,241 @@ class RoutingServerTest(ServerTest):
                 os.environ.pop(k, None)
         self.assertEqual(st, 200)
         self.assertNotIn("pane", core.messages_read()[-1])
+
+
+class PMSessionRulesTest(DataDirTest):
+    """Only PM sessions count: cwd exactly pm.cwd, herdr workspace in pm.workspaces (default ["pm"])."""
+
+    def setUp(self):
+        DataDirTest.setUp(self)
+        self.pm = os.path.join(self.home, "pmhome")
+        self.wt = os.path.join(self.pm, "tickethub", "worktree", "app", "fix")
+        os.makedirs(self.wt)
+        self.write_json("config.json", {"version": 2, "terminal": {"backend": "herdr", "target": "w1:p1"},
+                                        "pm": {"cwd": self.pm}})
+        self.herdr = FakeHerdr({"w1:p1": ("w1:t1", "pm-utama"), "w1:p2": ("w1:t2", "audit"),
+                                "wA:p1": ("wA:t1", "prog-1"), "wA:p4": ("wA:t4", "github")},
+                               workspaces={"w1": "pm", "wA": "stack"})
+        self._orig = core.herdr_json
+        core.herdr_json = self.herdr
+
+    def tearDown(self):
+        core.herdr_json = self._orig
+        DataDirTest.tearDown(self)
+
+    def hook(self, event, pane, cwd, ws=None, clear=False, **kw):
+        env = {"HERDR_PANE_ID": pane, "HERDR_TAB_ID": pane.split(":")[0] + ":t1"}
+        if ws is not False:
+            env["HERDR_WORKSPACE_ID"] = ws or pane.split(":")[0]
+        h = dict({"hook_event_name": event, "cwd": cwd, "session_id": "s-" + pane}, **kw)
+        core.hook(json.dumps(h), clear=clear, env=env)
+
+    def panes(self):
+        return [s["pane"] for s in core.sessions_read()]
+
+    def test_agent_worktree_and_other_workspace_never_count(self):
+        self.hook("UserPromptSubmit", "w1:p1", self.pm, clear=True)
+        self.assertEqual(self.panes(), ["w1:p1"])
+        # A programmer agent in its worktree (below pm.cwd) in workspace "stack".
+        self.hook("UserPromptSubmit", "wA:p1", self.wt, clear=True)
+        self.hook("Notification", "wA:p1", self.wt, message="Claude needs your permission to use Bash")
+        # Same cwd as the PM, but in workspace "stack": still not a PM session.
+        self.hook("UserPromptSubmit", "wA:p4", self.pm, clear=True)
+        self.hook("Notification", "wA:p4", self.pm, message="Claude needs your permission to use Bash")
+        self.assertEqual(self.panes(), ["w1:p1"])
+        self.assertFalse(os.path.exists(core.hook_event_path()))
+        with open(os.path.join(self.home, "hook.log"), encoding="utf-8") as f:
+            log = f.read()
+        self.assertIn("bukan sesi PM: workspace stack", log)
+        # DESKWIDGETS_ROLE=pm does not lift the workspace rule.
+        core.hook(json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": self.wt}), clear=True,
+                  env={"DESKWIDGETS_ROLE": "pm", "HERDR_PANE_ID": "wA:p1", "HERDR_WORKSPACE_ID": "wA"})
+        self.assertEqual(self.panes(), ["w1:p1"])
+
+    def test_pm_workspace_session_counts_after_cd(self):
+        # PM sessions cd into repos and worktrees: the workspace decides, not the cwd.
+        self.hook("UserPromptSubmit", "w1:p2", self.wt, clear=True)
+        self.assertEqual(self.panes(), ["w1:p2"])
+
+    def test_unknown_workspace_needs_exact_cwd(self):
+        core.hook(json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": self.wt}), clear=True,
+                  env={"TMUX_PANE": "%1"})
+        self.assertEqual(self.panes(), [])
+        core.hook(json.dumps({"hook_event_name": "UserPromptSubmit", "cwd": self.pm}), clear=True,
+                  env={"TMUX_PANE": "%1"})
+        self.assertEqual(self.panes(), ["%1"])
+
+    def test_workspace_from_pane_id_and_permission_popup(self):
+        self.hook("Notification", "w1:p1", self.pm, ws=False, message="Claude needs your permission to use Bash")
+        self.assertEqual(self.panes(), ["w1:p1"])
+        self.assertEqual(core.sessions_read()[0]["workspace"], "pm")
+        d = core.hook_dialog(True)
+        self.assertEqual((d["kind"], d["pane"]), ("permission", "w1:p1"))
+        self.assertEqual(core.hook_events()[0]["workspace"], "pm")
+        self.hook("Notification", "wA:p1", self.pm, ws=False, message="Claude needs your permission to use Bash")
+        self.assertEqual([e["pane"] for e in core.hook_events()], ["w1:p1"])
+
+    def test_workspaces_option(self):
+        c = core.load_config()
+        c["pm"]["workspaces"] = ["Stack"]
+        core.save_config(c)
+        self.hook("UserPromptSubmit", "w1:p1", self.pm, clear=True)
+        self.hook("UserPromptSubmit", "wA:p4", self.pm, clear=True)
+        self.assertEqual(self.panes(), ["wA:p4"])
+        c["pm"]["workspaces"] = []                 # [] = any workspace
+        core.save_config(c)
+        self.hook("UserPromptSubmit", "w1:p1", self.pm, clear=True)
+        self.assertEqual(self.panes(), ["w1:p1", "wA:p4"])
+
+    def test_old_entries_dropped_on_read_and_touch(self):
+        now = core.now_iso()
+        self.write_json("pm-sessions.json", {"sessions": [
+            {"pane": "wA:p1", "backend": "herdr", "at": now, "cwd": self.wt, "workspace": "stack", "tab": "prog-1"},
+            {"pane": "wA:p4", "backend": "herdr", "at": now, "cwd": self.pm, "workspace": "stack", "tab": "github"},
+            {"pane": "w1:p2", "backend": "herdr", "at": now, "cwd": self.wt, "tab": "audit"},
+            {"pane": "w1:p9", "backend": "herdr", "at": now, "event": "notify"},
+            {"pane": "w1:p1", "backend": "herdr", "at": now, "cwd": self.pm + "/", "workspace": "pm"},
+            {"pane": "w1:p3", "backend": "herdr", "at": now, "cwd": self.wt, "workspace": "pm", "role": "pm"},
+        ]})
+        self.assertEqual(self.panes(), ["w1:p1", "w1:p3"])
+        self.assertEqual(core.route(core.load_config())["target"], "w1:p1")
+        self.hook("UserPromptSubmit", "w1:p1", self.pm, clear=True)
+        self.assertEqual([s["pane"] for s in self.read_json("pm-sessions.json")["sessions"]], ["w1:p1"])
+
+    def test_notify_from_agent_pane_does_not_become_active(self):
+        self.hook("UserPromptSubmit", "w1:p1", self.pm, clear=True)
+        old = os.getcwd()
+        os.environ.update({"HERDR_PANE_ID": "wA:p1", "HERDR_WORKSPACE_ID": "wA"})
+        os.chdir(self.wt)
+        try:
+            m = core.notify("PR dibuka", "x").data["message"]
+        finally:
+            os.chdir(old)
+        self.assertEqual(m["pane"], "wA:p1")             # a reply still goes back to the agent that wrote it
+        self.assertEqual(self.panes(), ["w1:p1"])
+
+
+class TaskOwnerTest(DataDirTest):
+    """A prompt about a task goes to the PM session (pane) that changed the task last."""
+
+    def setUp(self):
+        DataDirTest.setUp(self)
+        self.herdr = FakeHerdr({"w1:p32": ("w1:tP", "bug"), "w1:p34": ("w1:tR", "widget"),
+                                "w1:p35": ("w1:tS", "audit"), "wA:p1": ("wA:t1", "prog-1")},
+                               workspaces={"w1": "pm", "wA": "stack"})
+        self._orig = core.herdr_json
+        core.herdr_json = self.herdr
+        self.init_audit()
+        self.write_json("config.json", {"version": 2, "terminal": {"backend": "herdr", "target": "w1:p34",
+                                                                  "follow": "fixed"}})
+
+    def tearDown(self):
+        core.herdr_json = self._orig
+        DataDirTest.tearDown(self)
+
+    def run_as(self, pane, fn, *args, **env):
+        env = dict({"HERDR_PANE_ID": pane, "HERDR_WORKSPACE_ID": pane.split(":")[0]} if pane else {}, **env)
+        keys = ("HERDR_PANE_ID", "HERDR_TAB_ID", "HERDR_WORKSPACE_ID", "TMUX_PANE", "DESKWIDGETS_ROLE")
+        old = {k: os.environ.pop(k, None) for k in keys}
+        os.environ.update(env)
+        try:
+            return fn(*args)
+        finally:
+            for k, v in old.items():
+                os.environ.pop(k, None)
+                if v is not None:
+                    os.environ[k] = v
+
+    def item(self, iid):
+        return next(i for i in self.read_json("audit.json")["items"] if str(i["id"]) == str(iid))
+
+    def new_task(self, pane="w1:p32"):
+        return self.run_as(pane, core.audit_add, "App", "Data pemesan", "Tinggi", "30").data["item"]["id"]
+
+    def test_every_audit_command_records_the_last_session(self):
+        iid = self.new_task()
+        o = self.item(iid)["owner"]
+        self.assertEqual((o["pane"], o["paneBackend"], o["tab"], o["workspaceId"]), ("w1:p32", "herdr", "bug", "w1"))
+        steps = [("w1:p35", core.audit_start, (iid, False)), ("w1:p32", core.audit_waitpr, (iid, "", False)),
+                 ("w1:p35", core.audit_review, (iid, "", False)), ("w1:p32", core.audit_revise, (iid, "x", 10, False)),
+                 ("w1:p35", core.audit_hold, (iid, "", False)), ("w1:p32", core.audit_resume, (iid, False)),
+                 ("w1:p35", core.audit_set, (iid, "note", "y")), ("w1:p32", core.audit_done, (iid, "", False)),
+                 ("w1:p35", core.audit_cancel, (iid, "batal", False))]
+        for pane, fn, args in steps:
+            self.run_as(pane, fn, *args)
+            self.assertEqual(self.item(iid)["owner"]["pane"], pane, fn.__name__)
+
+    def test_agent_and_no_terminal_keep_the_owner(self):
+        iid = self.new_task()
+        self.run_as("wA:p1", core.audit_start, iid, False)                       # programmer agent (workspace stack)
+        self.run_as("w1:p35", core.audit_set, iid, "note", "a", DESKWIDGETS_ROLE="programmer")
+        self.run_as(None, core.audit_done, iid, "", False)                       # web UI / app
+        self.assertEqual(self.item(iid)["owner"]["pane"], "w1:p32")
+        self.assertEqual(core.item_owner("#%s" % iid)["pane"], "w1:p32")
+
+    def test_tmux_owner(self):
+        iid = self.new_task()
+        self.run_as(None, core.audit_set, iid, "note", "t", TMUX_PANE="%7")
+        self.assertEqual(core.item_owner(iid)["backend"], "tmux")
+
+    def test_task_without_owner_field_uses_history(self):
+        self.write_json("audit.json", {"items": [{"id": "73", "task": "x", "status": "review", "history": [
+            {"kind": "mulai", "pane": "w1:p35", "tab": "audit"},
+            {"kind": "review", "pane": "w1:p32", "paneBackend": "herdr", "tab": "bug"}, {"kind": "selesai"}]},
+            {"id": "74", "task": "y", "status": "belum"}]})
+        self.assertEqual(core.item_owner("73"), {"backend": "herdr", "pane": "w1:p32", "tab": "bug"})
+        self.assertIsNone(core.item_owner("74"))
+        self.assertIsNone(core.item_owner(None))
+        self.assertIsNone(core.item_owner("99"))
+
+    def test_route_owner_alive_dead_and_no_item(self):
+        iid = self.new_task()
+        be, r = backends.routed(item=iid)
+        self.assertEqual((r["source"], r["target"], r["tab"], be.target), ("owner", "w1:p32", "bug", "w1:p32"))
+        # Owner wins over the origin of a reply and over a picked session.
+        r = core.route(origin={"pane": "w1:p35", "backend": "herdr"}, pick="w1:p35", owner=core.item_owner(iid))
+        self.assertEqual((r["source"], r["target"]), ("owner", "w1:p32"))
+        # No item: the usual rules (follow fixed).
+        be, r = backends.routed()
+        self.assertEqual((r["source"], be.target), ("fixed", "w1:p34"))
+        # Claude left the pane (shell prompt) -> usual rules, with a note.
+        self.herdr.shells.add("w1:p32")
+        be, r = backends.routed(item=iid)
+        self.assertEqual((r["source"], be.target), ("fixed", "w1:p34"))
+        self.assertIn("bug (w1:p32)", r["note"])
+        r = core.route(origin={"pane": "w1:p35", "backend": "herdr", "tab": "audit"}, owner=core.item_owner(iid))
+        self.assertEqual((r["source"], r["target"]), ("origin", "w1:p35"))
+        self.assertIn("pemilik", r["note"])
+        # Pane closed -> same fallback.
+        self.herdr.shells.clear()
+        del self.herdr.panes["w1:p32"]
+        be, r = backends.routed(item=iid)
+        self.assertEqual((r["source"], be.target), ("fixed", "w1:p34"))
+
+
+class TaskOwnerServerTest(ServerTest):
+    def setUp(self):
+        ServerTest.setUp(self)
+        core.save_config({"version": 2, "terminal": {"backend": "herdr", "target": "w1:p34", "follow": "fixed"}})
+        self._orig = core.herdr_json
+        core.herdr_json = FakeHerdr({"w1:p32": ("w1:tP", "bug"), "w1:p34": ("w1:tR", "widget")})
+        self.write_json("audit.json", {"items": [{"id": "73", "task": "x", "status": "review",
+                                                  "owner": {"pane": "w1:p32", "paneBackend": "herdr", "tab": "bug"}}]})
+
+    def tearDown(self):
+        core.herdr_json = self._orig
+        ServerTest.tearDown(self)
+
+    def log(self):
+        with open(os.path.join(self.home, "prompt-dryrun.log"), encoding="utf-8") as f:
+            return f.read()
+
+    def test_prompt_with_item_goes_to_owner(self):
+        st, body, _ = self.request("GET", "/api/route?item=73")
+        self.assertEqual((st, body["source"], body["tab"]), (200, "owner", "bug"))
+        st, body, _ = self.request("GET", "/api/route")
+        self.assertEqual((body["source"], body["target"]), ("fixed", "w1:p34"))
+        st, body, _ = self.request("POST", "/api/prompt", {"text": "Status?", "item": "73"})
+        self.assertEqual((st, body["entry"]["pane"]), (200, "w1:p32"))
+        self.assertIn("agent prompt w1:p32", self.log())
+        self.assertNotIn("w1:p34", self.log())

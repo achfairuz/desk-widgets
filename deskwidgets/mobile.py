@@ -32,6 +32,7 @@ PAIR_MAX_FAILS = 5
 PAIR_LOCK = 5 * 60
 PM_LIMIT = 200
 PANE_RE = re.compile(r"^[A-Za-z0-9_:%.@$-]{1,60}$")
+ITEM_RE = re.compile(r"^[A-Za-z0-9_.-]{1,20}$")
 VIAS = ("voice", "text", "quick")
 
 
@@ -376,6 +377,14 @@ def actions(c=None):
     return [_dialog_action(d) for d in _dialogs(c)] + [_perm_action(a) for a in _perm_alerts()]
 
 
+def _item(value):
+    """The optional task id of a message ("#12" or "12"); None when absent."""
+    s = str(value if value is not None else "").strip().lstrip("#")
+    if s and not ITEM_RE.match(s):
+        raise ApiError(400, "bad_request", "item tidak valid.")
+    return s or None
+
+
 def answer(action_id, body, c=None):
     """POST /api/mobile/actions/<id>/answer."""
     c = c if c is not None else core.load_config()
@@ -398,7 +407,7 @@ def answer(action_id, body, c=None):
             action = "reply"
         else:
             raise ApiError(400, "bad_request", "Isi optionId atau text.")
-        err, r = backends.answer_dialog(d, action, text)
+        err, r = backends.answer_dialog(d, action, text, _item(body.get("item")), core.profile_name(c))
         if err:
             raise ApiError(502, "send_failed", err)
         return {"ok": True, "id": aid, "sent": action, "pane": r.get("target")}
@@ -449,8 +458,9 @@ def pm_target(c=None):
     return {"pane": r.get("target") or "", "label": r.get("tab") or r.get("target") or ""}
 
 
-def pm_send(text, via="text", target=None, device=None, c=None):
-    """POST /api/mobile/pm/send: forwarded exactly like the Prompt widget (same routing and history)."""
+def pm_send(text, via="text", target=None, device=None, c=None, item=None):
+    """POST /api/mobile/pm/send: forwarded exactly like the Prompt widget (same routing and history). With `item`
+    (a task id of the active profile) the message goes to the PM tab that owns that task."""
     c = c if c is not None else core.load_config()
     text = text if isinstance(text, str) else ""
     if not text.strip():
@@ -458,17 +468,20 @@ def pm_send(text, via="text", target=None, device=None, c=None):
     if len(text) > 20000:
         raise ApiError(400, "bad_request", "Pesan terlalu panjang.")
     via = via if via in VIAS else "text"
+    item = _item(item)
     pick = None
     if target not in (None, ""):
         if not isinstance(target, str) or not PANE_RE.match(target) or \
-                not any(s["pane"] == target for s in core.sessions_read()):
+                not any(s["pane"] == target for s in core.sessions_read(c)):
             raise ApiError(400, "unknown_target", "Sesi PM %s tidak dikenal." % target)
         pick = target
-    err, entry, be, r = backends.send_prompt(c, text, pick=pick)
+    err, entry, be, r = backends.send_prompt(c, text, item=item, pick=pick, profile=core.profile_name(c))
     if err:
         raise ApiError(502, "send_failed", err)
     m = {"id": uuid.uuid4().hex[:12], "from": "me", "text": text.strip(), "at": core.now_iso(), "via": via,
          "historyId": entry["id"]}
+    if item:
+        m["item"] = item
     m["target"] = r.get("target") or ""
     if r["source"] not in ("fixed", "config"):      # a recorded PM session: its replies carry the same pane id
         m.update({"pane": r["target"], "paneBackend": r.get("backend") or ""})
@@ -478,7 +491,8 @@ def pm_send(text, via="text", target=None, device=None, c=None):
         items = _pm_mine()
         items.append(m)
         core.write_atomic(pm_path(), {"items": items[-PM_LIMIT:]})
-    return {"id": m["id"], "state": "sent", "pane": m["target"], "label": r.get("tab") or ""}
+    return {"id": m["id"], "state": "sent", "pane": m["target"], "label": r.get("tab") or "",
+            "note": r.get("note") or ""}
 
 
 def _ts(s):
@@ -497,7 +511,7 @@ def pm_messages(after=None, c=None):
         title, body = str(m.get("title") or ""), str(m.get("body") or "")
         text = body if m.get("kind") == "reply" else "\n".join(x for x in (title, body) if x)
         pm.append({"id": str(m["id"]), "from": "pm", "text": text, "at": m.get("at"), "via": "text",
-                   "state": "received", "pane": m.get("pane") or ""})
+                   "state": "received", "pane": m.get("pane") or "", "item": str(m.get("item") or "")})
     sess = {s["pane"]: s for s in core.sessions_read()}
     mine = _pm_mine()
     newest = {}
@@ -519,7 +533,8 @@ def pm_messages(after=None, c=None):
         else:
             state = "sent"
         out.append({"id": m["id"], "from": "me", "text": m.get("text") or "", "at": m.get("at"),
-                    "via": m.get("via") if m.get("via") in VIAS else "text", "state": state, "pane": dest})
+                    "via": m.get("via") if m.get("via") in VIAS else "text", "state": state, "pane": dest,
+                    "item": str(m.get("item") or "")})
     items = sorted(out + pm, key=lambda m: _ts(m["at"]))
     if after:
         i = next((n for n, m in enumerate(items) if m["id"] == after), None)
@@ -529,7 +544,7 @@ def pm_messages(after=None, c=None):
 
 
 # ---------------------------------------------------------------------------------------------------------
-# Tasks (audit.json — the same file the Tasks widget shows in every profile)
+# Tasks (the active profile's list, as in the Tasks widget: audit.json, tasks-marketing.json, tasks-design.json)
 
 SUMMARY = {"dikerjakan": ("berjalan", "revisi"), "review": ("review", "menunggu-pr"), "hold": ("hold",),
            "selesai": ("selesai",)}
@@ -553,9 +568,14 @@ def _counts(items):
     return counts, summary
 
 
+def _task_list(c=None):
+    c = c if c is not None else core.load_config()
+    return core.audit_read(core.profile_name(c))
+
+
 def tasks(status="", q=""):
     """GET /api/mobile/tasks?status=&q=. `status` is one audit status or a summary group (dikerjakan, review)."""
-    items = [_task(it, n) for n, it in enumerate(core.audit_read()["items"])]
+    items = [_task(it, n) for n, it in enumerate(_task_list()["items"])]
     counts, summary = _counts(items)
     st = str(status or "").strip().lower()
     if st:
@@ -573,15 +593,15 @@ def task_status(iid, status, c=None):
     web UI). Marketing / Design: manual mode (belum | berjalan | selesai), like the Tasks widget on the Mac."""
     c = c if c is not None else core.load_config()
     st = str(status or "").strip().lower()
-    if not core.audit_read()["exists"]:
+    if not _task_list(c)["exists"]:
         raise ApiError(404, "not_found", "Belum ada daftar tugas di Mac.")
-    cur = next((it for it in core.audit_read()["items"] if str(it.get("id")) == str(iid)), None)
+    cur = next((it for it in _task_list(c)["items"] if str(it.get("id")) == str(iid)), None)
     if cur is None:
         raise ApiError(404, "not_found", "Tugas #%s tidak ada." % iid)
     if core.profile_name(c) != "developer":
         if st not in core.MANUAL_STATUSES:
             raise ApiError(400, "bad_status", "Status harus salah satu dari: %s." % ", ".join(core.MANUAL_STATUSES))
-        core.audit_manual_status(iid, st)
+        core.audit_manual_status(iid, st, core.profile_name(c))
     elif st == str(cur.get("status") or "belum"):
         pass
     elif st == "berjalan":
@@ -773,7 +793,7 @@ def home(c=None):
         end = core.parse_iso(e.get("end")) or core.parse_iso(e.get("start"))
         if end and end > now:
             running.append({"kind": "schedule", "title": str(e.get("title") or ""), "start": e.get("start")})
-    _, summary = _counts([_task(it, n) for n, it in enumerate(core.audit_read()["items"])])
+    _, summary = _counts([_task(it, n) for n, it in enumerate(_task_list(c)["items"])])
     palette = []
     if "palette" in avail:
         for p in _safe(core.palette_read):

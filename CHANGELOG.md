@@ -21,6 +21,23 @@
   `voice-usage.json`. Not configured, low quota (`agora.freeMinutes` 300, `agora.switchAtRemaining` 30) or an Agora
   error → `device` (the phone's own speech recognition). `deskctl mobile voice` shows the current mode.
 
+### A question about a task goes to the tab that works on it
+
+- Fix: a prompt about a task (`[Widget Audit #id] …`) ignored who was working on it and went to the active / picked
+  session, or to `terminal.target` with `terminal.follow fixed`, so the question reached a tab with no context.
+- Every `deskctl audit` change records the task's `owner` (pane, tab, workspace). Prompts, popup replies and the web
+  UI send task text to that pane while it holds a Claude session; otherwise the usual rules, with a note. Tasks
+  written earlier use the newest history entry with a pane.
+- The destination tab (`→ bug`) is shown next to the send controls; `GET /api/route?item=<id>` for the web UI.
+
+### Only PM sessions count; one task list per profile
+
+- A herdr pane is a PM session only in a `pm.workspaces` workspace (default `["pm"]`). Outside herdr, `pm.cwd` must
+  match exactly: worktrees below the home folder no longer count.
+- Only permission requests raise a popup; `idle_prompt` and other notifications are logged.
+- Marketing and design tasks live in `tasks-marketing.json` / `tasks-design.json`; `deskctl task …` and
+  `--profile`.
+
 ### Replies go back to the PM session that asked
 
 - Fix: with several PM sessions (Claude Code in different herdr/tmux panes), every reply from the widgets went to the

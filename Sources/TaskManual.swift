@@ -4,8 +4,9 @@ import AppKit
 // MARK: - Tugas mode manual (profil Marketing / Desain)
 //
 // Tanpa PM/AI: pengguna menambah tugas, mengubah status (belum → berjalan → selesai) dan menghapus langsung dari
-// widget. Data tetap audit.json yang sama (field dan history seperti yang ditulis deskctl), jadi `deskctl audit …`
-// tetap jalan. Berbeda dari `deskctl audit start/done`: tidak menyetel timer dan tidak membuat acara kalender.
+// widget. Data = file tugas profil itu (tasks-marketing.json / tasks-design.json, format sama dengan audit.json;
+// lihat AuditStore.fileName), jadi `deskctl task …` tetap jalan. Berbeda dari `deskctl task start/done`: tidak
+// menyetel timer dan tidak membuat acara kalender.
 
 enum ManualTasks {
     static let statuses = ["belum", "berjalan", "selesai"]
@@ -37,7 +38,7 @@ enum ManualTasks {
         it["history"] = h
     }
 
-    /// Tambah tugas (audit.json dibuat kalau belum ada). Mengembalikan id baru.
+    /// Tambah tugas (file tugas dibuat kalau belum ada). Mengembalikan id baru.
     @discardableResult
     static func add(url: URL, task: String, priority: String = "Sedang", area: String = "", createdAt: Date = Date()) -> String? {
         let t = task.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -128,7 +129,7 @@ extension AuditStore {
 // MARK: - Tampilan
 
 extension AuditWidget {
-    /// Judul di luar profil developer: judul profil ("Tugas Desain", "Tugas Marketing") bila audit.json masih memakai
+    /// Judul di luar profil developer: judul profil ("Tugas Desain", "Tugas Marketing") bila file tugas masih memakai
     /// judul bawaan / judul audit developer ("Audit UI …"); judul buatan pengguna lainnya dipakai apa adanya.
     var displayTitle: String {
         guard manual else { return store.title }

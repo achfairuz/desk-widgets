@@ -10,8 +10,9 @@ import UserNotifications
 //    tmux). Tiap 2,5 dtk status + 40 baris terakhir (hanya baca). Kalau layar
 //    PM menampilkan dialog Claude Code — pertanyaan pilihan (AskUserQuestion) atau izin ("Do you want to proceed?") —
 //    muncul panel mengambang dengan pertanyaan + opsi sebagai tombol. Panel hilang begitu dialog dijawab (dari mana pun).
-// 2. Hook Claude Code (`deskctl hook`, event Notification → AppPaths.support/pm-hook-event.json, satu event per
-//    sesi/pane di "events"), dipakai saat backend tidak bisa membaca layar (Terminal.app/iTerm2), untuk sesi PM lain
+// 2. Hook Claude Code (`deskctl hook`, event Notification permission_prompt → AppPaths.support/pm-hook-event.json,
+//    satu event per sesi/pane di "events"; idle_prompt & notifikasi lain tidak pernah jadi popup; hanya sesi PM
+//    menurut PMRules), dipakai saat backend tidak bisa membaca layar (Terminal.app/iTerm2), untuk sesi PM lain
 //    selain yang layarnya dibaca, atau selalu bila config `pm.hookPopups` = "always".
 //    Stop / UserPromptSubmit / PostToolUse menghapus event itu (dialog sudah selesai).
 // Menjawab hanya lewat klik pengguna: tombol yang SAMA seperti keyboard (panah + Enter, Esc, teks untuk
@@ -273,9 +274,10 @@ final class PMDialogWatcher: ObservableObject {
 
     /// Event terbaru yang ditampilkan + jumlah sesi lain yang juga menunggu.
     static func pickHook(_ events: [[String: Any]], mode: String, canRead: Bool, canSendKeys: Bool, watchedPane: String?,
-                         now: Date = Date()) -> (dialog: PMDialog?, others: Int) {
+                         now: Date = Date(), rules: PMRules? = nil) -> (dialog: PMDialog?, others: Int) {
         if mode == "off" { return (nil, 0) }
-        let shown = events.filter { e in
+        let rules = rules ?? PMRules.current
+        let shown = events.filter(rules.accepts).filter { e in
             if !canRead || mode == "always" { return true }
             guard let pane = e["pane"] as? String, !pane.isEmpty else { return false }
             return pane != watchedPane
@@ -293,16 +295,18 @@ final class PMDialogWatcher: ObservableObject {
         let origin = PaneOrigin(obj)
         // Pane asal diketahui → selalu herdr/tmux, jadi tombol bisa dikirim ke pane itu.
         let keys = canSendKeys || origin != nil
-        if type == "permission_prompt" || (msg?.lowercased().contains("permission") ?? false) {
-            let opts = keys ? [PMDialog.Option(number: 1, label: "Ya, izinkan", detail: "Enter — pilihan pertama di terminal", isOther: false)] : []
-            return PMDialog(kind: .permission, tabs: [], title: where_, body: [], question: msg ?? "PM minta izin",
-                            options: opts, cursor: 1, multiSelect: false, source: .hook, hookID: id,
-                            note: keys ? nil : "Jawab izin ini di jendela terminal PM.", origin: origin)
-        }
-        // Menunggu input (idle_prompt, elicitation, dll.): bisa dibalas dengan teks.
-        let reply = PMDialog.Option(number: 99, label: "Balas", detail: "", isOther: true)
-        return PMDialog(kind: .question, tabs: [], title: where_, body: [], question: msg ?? "PM menunggu jawabanmu",
-                        options: [reply], cursor: 1, multiSelect: false, source: .hook, hookID: id, origin: origin)
+        // Hanya permintaan izin yang jadi popup. idle_prompt ("Claude is waiting for your input", muncul semenit setelah
+        // tiap jawaban) dan notifikasi lain hanya dicatat di hook.log oleh deskctl; event lama di file diabaikan.
+        guard isPermission(type: type, message: msg) else { return nil }
+        let opts = keys ? [PMDialog.Option(number: 1, label: "Ya, izinkan", detail: "Enter — pilihan pertama di terminal", isOther: false)] : []
+        return PMDialog(kind: .permission, tabs: [], title: where_, body: [], question: msg ?? "PM minta izin",
+                        options: opts, cursor: 1, multiSelect: false, source: .hook, hookID: id,
+                        note: keys ? nil : "Jawab izin ini di jendela terminal PM.", origin: origin)
+    }
+
+    /// Sama dengan core.py `hook_is_permission`: type permission_prompt; event tanpa type: "permission" di pesan.
+    static func isPermission(type: String, message: String?) -> Bool {
+        type.isEmpty ? (message?.lowercased().contains("permission") ?? false) : type == "permission_prompt"
     }
 
     /// Event hook selesai dijawab dari popup: hapus event itu saja (popup sesi lain tetap ada).
