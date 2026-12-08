@@ -12,6 +12,11 @@
   (`mobile-tls.crt` / `mobile-tls.key`, key mode 600). Its SHA-256 is in the QR code (`fp=`) and the pair answer so
   the app can pin it. The server is announced as `_deskwidgets._tcp` (`dns-sd`) and follows a changed LAN address.
   `--no-lan` leaves the LAN out, `--host <ip>` listens on one address; public addresses are refused.
+- Relay for when the phone is away from the Wi-Fi: with `relay.appId` (an Agora project of its own, without App
+  Certificate) the Mac app logs in to Agora Signaling and passes requests to `127.0.0.1`, encrypted with AES-256-GCM
+  and one key per phone (given at pairing, removed by `deskctl mobile revoke`). Replays, other paths than
+  `/api/mobile/*`, pairing and the key itself are refused. Needs the SDK (`./fetch-agora-sdk.sh`, then
+  `./build.sh`); without it the build is unchanged. `deskctl mobile status`, and a line in "Sambungkan HP".
 - `POST /api/mobile/pm/send` takes `item`, so a question about a task reaches the PM tab that owns it.
 - Pairing: `deskctl mobile pair` (QR in the terminal + 6-digit code) or the menu bar › "Sambungkan HP…" in the
   macOS app. A code lasts 5 minutes and works once; 5 wrong codes lock pairing for 5 minutes. Device tokens are

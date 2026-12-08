@@ -10,7 +10,7 @@ Urutan yang dicoba app:
 
 1. **Wi-Fi yang sama (LAN).** Alamat dari Bonjour `_deskwidgets._tcp` (yang `fp`-nya sama), lalu alamat `lan` yang tersimpan.
 2. **Tailscale**, hanya kalau pengguna memang memakainya (alamat `ts` / `addresses.tailscale`).
-3. **Relay Agora** untuk di luar jaringan: **belum tersedia** (masih tahap usulan; belum ada field maupun endpoint). Kalau 1 dan 2 gagal, app menampilkan "Mac tidak terjangkau".
+3. **Relay Agora** untuk di luar jaringan (lihat bagian "Relay"), kalau `relay.enabled`. Kalau semua gagal, app menampilkan "Mac tidak terjangkau".
 
 Server:
 
@@ -47,9 +47,86 @@ Server:
 - Isi QR: `deskwidgets://pair?host=<ip>&port=47823&code=<6digit>&name=<nama-mac>&lan=<ip>[,<ip>]&ts=<ip-tailscale>&fp=<64 hex>`
   - `host` = alamat pertama yang dicoba (LAN kalau ada, kalau tidak Tailscale). `lan` dan `ts` hanya ada kalau alamatnya ada. `name` bisa dipotong supaya muat di QR.
   - Tidak ada QR kalau Mac tidak tersambung ke jaringan apa pun.
-- `POST /api/mobile/pair` (HTTPS) `{code, deviceName, platform}` → `{deviceToken, deviceId, macName, profile, port, fp, addresses: {lan: [ip], tailscale: ip|""}}`
+- `POST /api/mobile/pair` (HTTPS) `{code, deviceName, platform}` → `{deviceToken, deviceId, macName, profile, port, fp, addresses: {lan: [ip], tailscale: ip|""}, relay: {enabled, appId, key, userId, macUserId}}`
 - **Tanpa pindai QR** (ketik kode): app menemukan Mac lewat Bonjour, lalu **wajib** menampilkan 16 digit pertama `fp` (`ABCD 1234 …`) untuk dicocokkan dengan baris "Sidik jari" di Mac sebelum mengirim kode. Tanpa langkah ini orang di Wi-Fi yang sama bisa menyamar jadi Mac.
 - Salah kode 5x → kunci 5 menit.
+
+## Relay (di luar Wi-Fi)
+
+HP dan Mac sama-sama menyambung keluar ke **Agora Signaling (RTM 2.x)**; tidak ada port yang dibuka. Setiap pesan dienkripsi ujung-ke-ujung dengan kunci milik HP itu; Agora hanya melihat id pengguna, ukuran, dan waktu.
+
+Syarat di Mac: `deskctl config set relay.appId <App ID>` (proyek Agora khusus relay, **tanpa App Certificate**, bukan proyek suara), app DeskWidgets jalan dan dibangun dengan SDK (`./fetch-agora-sdk.sh`, `./build.sh`), dan `deskctl serve --mobile` jalan. Status: `deskctl mobile status`.
+
+### Data untuk HP
+
+`relay` di jawaban pair, atau `GET /api/mobile/relay` (hanya lewat LAN/Tailscale):
+
+```json
+{"enabled": true, "appId": "<32 hex>", "key": "<base64, 32 byte>", "userId": "phone-<deviceId>", "macUserId": "mac-<12 hex>"}
+```
+
+App memanggil `GET /api/mobile/relay` setiap kali tersambung langsung (relay bisa baru dinyalakan setelah pairing) dan menyimpan `key` di penyimpanan aman (Keychain/Keystore). `enabled: false` → jangan pakai relay.
+
+### Signaling
+
+- `userId` login = `userId` dari data di atas; token login = `appId` (proyek tanpa certificate).
+- Kirim: `publish(channelName: macUserId, message: <string amplop>, channelType: user)`. Terima: pesan user channel dari `macUserId`; tidak perlu subscribe channel apa pun. Jangan aktifkan presence, history, atau storage.
+- Putuskan koneksi saat sudah tersambung langsung atau app di latar belakang (hemat kuota koneksi).
+
+### Amplop (satu pesan = satu string JSON, ≤ 32 KB)
+
+```json
+{"v": 1, "d": "<deviceId>", "i": "<msgId>", "p": 0, "n": 1, "iv": "<base64>", "c": "<base64>"}
+```
+
+- `d` = `deviceId`; `i` = id pesan, 16–32 digit hex huruf kecil, acak 16 byte (32 hex) dan **tidak pernah dipakai ulang**.
+- `p` = nomor potongan mulai 0, `n` = jumlah potongan.
+- `iv` = nonce 12 byte, **acak baru untuk setiap potongan**.
+- `c` = base64 dari `ciphertext || tag` (tag 16 byte).
+- Algoritma: **AES-256-GCM** dengan `key`.
+- AAD (UTF-8): `dwr1|<arah>|<d>|<i>|<p>|<n>`, `<arah>` = `up` (HP → Mac) atau `down` (Mac → HP).
+
+Vektor uji (`key` = byte `00 01 … 1f`, `iv` = byte `00 … 0b`, AAD `dwr1|up|0123456789ab|00112233445566778899aabbccddeeff|0|1`, teks asli `{"t":"req"}`):
+`c` = `PCCiOf/HsH78Y+qJDb0CDYfLLeoHsMpCRqYu`
+
+### Potongan
+
+Teks asli (UTF-8) dipotong per **20.000 byte**; tiap potongan dienkripsi sendiri dengan `i` dan `n` yang sama. Penerima menyusun menurut `p` (urutan datang bebas), baru membaca JSON-nya. Permintaan maksimal 8 potongan, balasan maksimal 16 (≈ 320 KB; lebih → status 413). Potongan yang tidak lengkap dibuang setelah 60 detik.
+
+### Isi (teks asli)
+
+Permintaan (HP → Mac):
+
+```json
+{"t": "req", "ts": 1796713200000, "method": "GET", "path": "/api/mobile/home", "token": "<deviceToken>", "body": null}
+```
+
+- `ts` = waktu HP dalam milidetik epoch. Selisih > 120 detik → balasan 409 `stale` dengan `serverTime` (ms); pakai itu untuk mengoreksi lalu kirim ulang dengan `i` baru.
+- `method` = `GET` atau `POST`. `body` = objek JSON atau `null`. `path` boleh membawa query (`?status=review`); segmen yang berisi spasi dsb. di-percent-encode.
+- Hanya `/api/mobile/*`, **kecuali** `pair`, `relay`, dan `events` → selain itu 403 `relay_forbidden`.
+
+Balasan (Mac → HP), `i` sama dengan permintaannya:
+
+```json
+{"t": "res", "ts": 1796713200450, "status": 200, "body": { … sama seperti HTTP … }}
+```
+
+Pemberitahuan (Mac → HP), `i` baru:
+
+```json
+{"t": "event", "ts": …, "event": "action", "data": {"id": "perm-…", "kind": "agentPermission", "title": "…"}}
+```
+
+Tidak ada SSE lewat relay: setelah `event`, atau saat layar dibuka, app mengambil data sendiri. Pemberitahuan tidak diantre; HP yang sedang tidak tersambung melewatkannya.
+
+### Aturan
+
+- HP: terima `res` hanya untuk `i` yang sedang ditunggu (sekali); `event` ditolak kalau `i` sudah pernah dilihat atau `ts` lebih tua dari 120 detik. Pesan yang gagal didekripsi dibuang.
+- Mac **tidak membalas** pesan yang gagal didekripsi, dari pengirim yang tidak cocok dengan `d`, dari HP yang dicabut, atau ulangan `i`. Karena itu app memakai batas tunggu (15 detik).
+- Jangan mengulang `POST` otomatis setelah batas tunggu (mis. `pm/send` bisa terkirim dua kali); tampilkan "belum ada balasan".
+- Batas 60 permintaan per menit per HP (429 `rate_limited`, lalu diam).
+- Relay menambah kode: 409 `stale`, 413 `too_large`, 429 `rate_limited`, 403 `relay_forbidden`, 503 `server_down` (`serve --mobile` mati).
+- Hemat kuota: Agora menghitung per 1 KB dan per penerima; jangan polling berkala lewat relay.
 
 ## Data
 
