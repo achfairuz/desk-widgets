@@ -482,20 +482,43 @@ def send_prompt(c, text, item=None, images=(), parent=None, pick=None, profile=N
     return err, entry, be, r
 
 
-def answer_dialog(d, action, text="", item=None, profile=None):
-    """Answer a PM popup in the session that asked (its pane, not terminal.target): "allow" = Enter, "cancel" =
-    Esc, "reply" = text + Enter. Closes the popup when sent. Returns (error or None, route).
+def _moves(d, number):
+    """Arrow keys from the option under the cursor to option `number` (like pressing them one by one)."""
+    cur = int(d.get("cursor") or 1)
+    return (["down"] if number > cur else ["up"]) * abs(number - cur)
+
+
+def answer_dialog(d, action, text="", item=None, profile=None, option=None):
+    """Answer a PM popup in the session that asked (its pane, not terminal.target). Returns (error or None, route).
+
+    - "choose": option `option` of a dialog read from the screen (arrows + Enter)
+    - "allow" : Enter on the highlighted option of a permission dialog read from the screen
+    - "cancel": Esc
+    - "reply" : a dialog read from the screen with a "Type something" option: arrows to it, the text, Enter;
+                otherwise the text as a message + Enter
     Only reply text about a task (`item`) may go to the task's owner; keys always go to the pane showing the
-    prompt."""
-    be, r = routed(origin=core.hook_origin(d), item=item if action == "reply" else None, profile=profile)
-    if action == "allow":
+    prompt. The hook event is removed when sent (a dialog read from the screen: once its pane shows no dialog,
+    so the next question of the same dialog still pops up)."""
+    other = next((o for o in d.get("options") or [] if o.get("isOther")), None) if d.get("fromScreen") else None
+    keys_only = action != "reply" or other is not None
+    be, r = routed(origin=core.hook_origin(d), item=None if keys_only else item, profile=profile)
+    if action == "choose":
+        err = be.send_keys(_moves(d, int(option)) + ["enter"])
+    elif action == "allow":
         err = be.send_keys(["enter"])
     elif action == "cancel":
         err = be.send_keys(["esc"])
+    elif other is not None:
+        err = (be.send_keys(_moves(d, other["number"])) if _moves(d, other["number"]) else None) \
+            or be.send_literal(text) or be.send_keys(["enter"])
     else:
         err = be.send(text)
     if not err:
-        core.hook_clear(d["id"])
+        if d.get("fromScreen"):
+            core.hook_mark_answered(d["id"])
+            core.hook_forget_screen(d)
+        else:
+            core.hook_clear(d["id"])
     return err, r
 
 

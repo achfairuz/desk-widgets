@@ -220,6 +220,100 @@ enum SelfTest {
     }
 
     /// `--selftest profiles`: semua aturan profil tanpa UI; file uji ditulis ke folder sementara, bukan folder data.
+    /// Layar palsu pane lain untuk popup hook (permission_prompt juga dikirim Claude Code untuk AskUserQuestion).
+    static let askScreen = """
+    ⏺ Satu keputusan dulu sebelum lanjut.
+    ────────────────────────────────────────────────────────────────────────────────
+     ☐ Deploy
+
+    Ke lingkungan mana build ini di-deploy?
+
+    ❯ 1. Staging
+         Aman untuk uji
+      2. Production
+         Pengguna sungguhan
+      3. Keduanya
+         Staging dulu, lalu production
+      4. Type something.
+    ────────────────────────────────────────────────────────────────────────────────
+      5. Chat about this
+
+    Enter to select · ↑/↓ to navigate · Esc to cancel
+    """
+    static let permScreen = """
+    ────────────────────────────────────────────────────────────────────────────────
+     Bash command
+
+       npm test
+       Run the test suite
+
+     Do you want to proceed?
+     ❯ 1. Yes
+       2. Yes, and don't ask again for npm test commands in /tmp/x
+       3. No, and tell Claude what to do differently (esc)
+
+     Esc to cancel · Tab to amend · ctrl+e to explain
+    """
+    static let idleScreen = """
+    ⏺ Sudah: Staging dipilih, deploy berjalan.
+      1. build selesai
+      2. upload selesai
+
+    ────────────────────────────────────────────────────────────────────────────────
+    > 
+    ────────────────────────────────────────────────────────────────────────────────
+      ? for shortcuts
+    """
+
+    /// Popup hook dibaca dari layar pane asal: pertanyaan / izin / sudah dijawab / tidak terbaca.
+    @MainActor
+    static func hookScreens(_ expect: (Bool, String) -> Void, evA: [String: Any], evB: [String: Any], now: Date, rules: PMRules) {
+        // evB = pane bug-2 (w1:p40), bukan pane yang layarnya dibaca widget (w1:p34).
+        func pick(_ screens: [String: String?]) -> (dialog: PMDialog?, others: Int) {
+            PMDialogWatcher.pickHook([evA, evB], mode: "auto", canRead: true, canSendKeys: true, watchedPane: "w1:p34", now: now,
+                                     rules: rules, screen: { o in screens[o.pane] ?? nil })
+        }
+        var h = pick(["w1:p40": askScreen])
+        let q = h.dialog
+        expect(q?.kind == .question && q?.fallback == false && q?.question == "Ke lingkungan mana build ini di-deploy?",
+               "hook + layar AskUserQuestion pane lain -> popup pertanyaan (bukan izin)")
+        expect(q?.options.map(\.label) == ["Staging", "Production", "Keduanya", "Type something."] && q?.hasOther == true
+               && q?.options.first?.detail == "Aman untuk uji" && q?.cursor == 1 && q?.answerable == true,
+               "4 opsi asli + deskripsi + \"Type something\" (Chat about this tidak ikut)")
+        expect(q?.origin?.pane == "w1:p40" && q?.origin?.label == "audit" && q?.hookID == "b" && q?.source == .screen,
+               "origin = pane asal, hookID tetap, dijawab dengan tombol (sumber layar)")
+        expect(q?.title == "Deploy", "header tab pertanyaan jadi judul")
+        h = pick(["w1:p40": permScreen])
+        expect(h.dialog?.kind == .permission && h.dialog?.title == "Bash command" && h.dialog?.options.count == 3
+               && h.dialog?.question == "Do you want to proceed?" && h.dialog?.origin?.pane == "w1:p40",
+               "hook + layar \"Do you want to proceed?\" -> popup izin dengan opsi asli")
+        h = pick(["w1:p40": idleScreen])
+        expect(h.dialog == nil, "hook + layar tanpa dialog (sudah dijawab) -> tidak ada popup")
+        let multi = askScreen.replacingOccurrences(of: "1. Staging", with: "1. [ ] Staging")
+            .replacingOccurrences(of: "2. Production", with: "2. [ ] Production")
+        h = pick(["w1:p40": multi])
+        expect(h.dialog?.multiSelect == true && h.dialog?.answerable == false, "multi-select -> jawab di terminal")
+        h = pick([:])
+        expect(h.dialog?.fallback == true && h.dialog?.options.isEmpty == true && h.dialog?.heading == "PM butuh tanggapan"
+               && h.dialog?.origin?.pane == "w1:p40",
+               "layar pane asal tidak terbaca -> popup netral \"PM butuh tanggapan\" tanpa Enter")
+        // Dua sesi: yang tidak terbaca netral, yang terbaca pertanyaan; yang sudah dijawab tidak dihitung menunggu.
+        h = PMDialogWatcher.pickHook([evA, evB], mode: "always", canRead: false, canSendKeys: true, watchedPane: nil, now: now,
+                                     rules: rules, screen: { o in o.pane == "w1:p40" ? askScreen : idleScreen })
+        expect(h.dialog?.kind == .question && h.others == 0, "sesi lain yang layarnya tanpa dialog tidak ikut menunggu")
+        let r = PMDialogWatcher.resolveHooks([PMDialogWatcher.dialog(fromHook: evA, canSendKeys: true, now: now)!]) { _ in idleScreen }
+        expect(r.dialog == nil && r.gone == ["a"], "event yang layarnya tanpa dialog dilaporkan (dibersihkan setelah dijawab)")
+        // Event tanpa pane asal: tidak ada layar untuk dibaca -> netral.
+        let noPane: [String: Any] = ["id": "n", "at": evA["at"]!, "type": "permission_prompt", "message": "Claude needs your permission"]
+        h = PMDialogWatcher.pickHook([noPane], mode: "always", canRead: false, canSendKeys: true, watchedPane: nil, now: now,
+                                     rules: rules, screen: { _ in askScreen })
+        expect(h.dialog?.fallback == true && h.dialog?.options.isEmpty == true, "event tanpa pane -> netral, tanpa tombol")
+        // Signature dialog layar dari hook: isi, bukan id event (pertanyaan berikutnya = dialog baru).
+        let q2 = PMDialogWatcher.resolveHook(PMDialogWatcher.dialog(fromHook: evB, canSendKeys: true, now: now)!,
+                                             screen: askScreen.replacingOccurrences(of: "Ke lingkungan mana", with: "Kapan"))
+        expect(q2 != nil && q2?.signature != q?.signature, "pertanyaan berikutnya di pane yang sama -> signature baru")
+    }
+
     /// `--selftest routing`: aturan rute tanpa memanggil herdr (pane hidup/mati dipalsukan).
     @MainActor
     static func routing() -> Int32 {
@@ -347,8 +441,10 @@ enum SelfTest {
                                      canSendKeys: true, watchedPane: nil, now: now, rules: rules)
         expect(h.dialog?.hookID == "a" && h.others == 0, "event hook dari pane agent (workspace stack) -> tidak jadi popup")
         let dA = PMDialogWatcher.dialog(fromHook: evA, canSendKeys: false, now: now)
-        expect(dA?.answerable == true, "pane asal diketahui -> izin bisa dijawab dari popup walau backend config tidak bisa kirim tombol")
+        expect(dA?.fallback == true && dA?.answerable == false && dA?.options.isEmpty == true,
+               "popup hook sebelum layar dibaca: netral, tanpa opsi (tidak ada Enter buta)")
         expect(dA?.signature != PMDialogWatcher.dialog(fromHook: evB, canSendKeys: true, now: now)?.signature, "signature beda per pane")
+        hookScreens(expect, evA: evA, evB: evB, now: now, rules: anyPM)
 
         // File: pm-sessions.json & hapus satu event hook
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("dw-routing-\(UUID().uuidString)")

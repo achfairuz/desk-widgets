@@ -165,6 +165,100 @@ def classify(screen):
 
 
 # ---------------------------------------------------------------------------------------------------------
+# Screen → answerable dialog (PM popup). Same rules as Swift PMDialogParser: a Claude Code dialog sits at the bottom
+# of the screen above an "Esc to cancel" / "Enter to select" footer.
+
+DIALOG_FOOTERS = ("Esc to cancel", "Enter to confirm", "Enter to select")
+DIALOG_SEP = "▔─━═▁"
+OTHER_RE = re.compile(r"^(Type something|Other|Lainnya|Something else)", re.I)
+
+
+def _dialog_sep(t):
+    return len(t) >= 8 and t[0] in DIALOG_SEP and all(ch == t[0] for ch in t)
+
+
+def parse_dialog(screen):
+    """The Claude Code dialog at the bottom of a pane's screen, or None (no dialog: answered, or never there):
+
+        {"kind": "permission" | "question", "tabs": [..], "title", "body": [..], "question",
+         "options": [{"number", "label", "detail", "isOther"}], "cursor": option number under ❯, "multiSelect"}
+
+    A tool permission ("Do you want to proceed?") is "permission"; AskUserQuestion and other menus are "question"."""
+    lines = ANSI_RE.sub("", screen or "").replace("\r", "").split("\n")
+    while lines and not lines[-1].strip():
+        lines.pop()
+    trimmed = [l.strip() for l in lines]
+    bottom = max(0, len(trimmed) - 6)
+    foot = next((i for i in range(len(trimmed) - 1, bottom - 1, -1)
+                 if any(m in trimmed[i] for m in DIALOG_FOOTERS)), None)
+    if foot is None:
+        return None
+    # Extra options below a rule (e.g. "Chat about this") have no question above them: retry from the rule above.
+    end = foot
+    for _ in range(3):
+        d = _parse_region(lines, trimmed, end, trimmed[foot])
+        if d:
+            return d
+        sep = next((i for i in range(end - 1, max(0, end - 45) - 1, -1) if _dialog_sep(trimmed[i])), None)
+        if sep is None:
+            break
+        end = sep
+    return None
+
+
+def _parse_region(lines, trimmed, footer, footer_line):
+    low = max(0, footer - 45)
+    last = next((i for i in range(footer - 1, low - 1, -1) if OPTION_RE.match(trimmed[i])), None)
+    if last is None:
+        return None
+    first = last
+    i = last - 1
+    while i >= low and not _dialog_sep(trimmed[i]):
+        if OPTION_RE.match(trimmed[i]):
+            first = i
+        if trimmed[i].startswith("⏺"):
+            break
+        i -= 1
+    start = next((j for j in range(first - 1, low - 1, -1) if _dialog_sep(trimmed[j])), low - 1) + 1
+    tabs, head = [], []
+    for l in trimmed[start:first]:
+        if not l:
+            continue
+        if "☐" in l or "☒" in l or "✔ Submit" in l or l.startswith("←"):
+            t = l.replace("←", "").replace("→", "")
+            tabs = [x.strip() for x in re.split("[☐☒✔]", t) if x.strip() and x.strip() != "Submit"]
+            continue
+        head.append(l[1:].strip() if l.startswith("│") else l)   # question with a left bar "│ "
+    opts, cursor, multi = [], 1, False
+    for k in range(first, footer):
+        raw, l = lines[k], trimmed[k]
+        if _dialog_sep(l) or any(m in l for m in DIALOG_FOOTERS):
+            break
+        m = OPTION_RE.match(l)
+        if m:
+            label = m.group(3).strip()
+            if label.startswith(("[ ]", "[✔]", "[x]", "☐", "☒")):
+                multi = True
+                label = label.lstrip("[]✔x ☐☒")
+            if m.group(1):
+                cursor = int(m.group(2))
+            opts.append({"number": int(m.group(2)), "label": label, "detail": "", "isOther": bool(OTHER_RE.match(label))})
+        elif l and opts and raw.startswith("  "):
+            opts[-1]["detail"] += (" " if opts[-1]["detail"] else "") + l
+    if not opts:
+        return None
+    if any(h.startswith(("Do you want to", "Would you like to")) for h in head) or "Tab to amend" in footer_line:
+        q = next((h for h in reversed(head) if h.startswith(("Do you want", "Would you like"))), "Lanjutkan?")
+        rest = [h for h in head if h != q]
+        return {"kind": "permission", "tabs": [], "title": rest[0] if rest else None, "body": rest[1:7],
+                "question": q, "options": opts, "cursor": cursor, "multiSelect": False}
+    if not head:
+        return None
+    return {"kind": "question", "tabs": tabs if len(tabs) > 1 else [], "title": tabs[0] if len(tabs) == 1 else None,
+            "body": [], "question": "\n".join(head), "options": opts, "cursor": cursor, "multiSelect": multi}
+
+
+# ---------------------------------------------------------------------------------------------------------
 # Sources (terminal backends that know which agent is blocked)
 
 

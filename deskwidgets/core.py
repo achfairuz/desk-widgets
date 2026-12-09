@@ -22,6 +22,7 @@ import tempfile
 import threading
 import time
 import uuid
+import zlib
 
 # ---------------------------------------------------------------------------------------------------------
 # Errors and results
@@ -2647,22 +2648,89 @@ def hook_origin(d):
     return {"backend": d.get("paneBackend") or "herdr", "pane": d["pane"], "tab": d.get("tab") or ""}
 
 
-def _hook_dialog_from(obj, can_send_keys, pending=0):
+HOOK_SCREEN_TTL = 1.0             # seconds a pane read is reused (the web UI asks for /state often)
+_hook_screens = {}                # (backend, pane) -> (time, screen or None)
+_hook_answered = set()            # events answered from a popup: cleared once their pane shows no dialog
+_hook_lock = threading.Lock()
+
+
+def read_pane_screen(origin, c=None):
+    """Bottom 40 lines of the pane a hook event came from (herdr/tmux), or None when it cannot be read.
+    Dry run (tests, `--dry-run`) never runs herdr/tmux: None."""
+    if not origin or origin.get("backend") not in ("herdr", "tmux"):
+        return None
+    if os.environ.get("DESKWIDGETS_DRY_RUN") == "1":
+        return None
+    key = (origin["backend"], origin["pane"])
+    now = time.time()
+    with _hook_lock:
+        hit = _hook_screens.get(key)
+        if hit and now - hit[0] < HOOK_SCREEN_TTL:
+            return hit[1]
+    from . import backends
+    try:
+        be = backends.for_route({"source": "origin", "backend": origin["backend"], "target": origin["pane"]}, c)
+        out, err = be.read(40)
+    except Exception:          # noqa: BLE001 - a broken herdr/tmux must not break the popup endpoints
+        out, err = None, "read failed"
+    screen = out if not err else None
+    with _hook_lock:
+        _hook_screens[key] = (now, screen)
+    return screen
+
+
+def hook_forget_screen(d):
+    """Drop the cached screen of a popup's pane (after answering it) so the next read is fresh."""
+    o = hook_origin(d)
+    if o:
+        with _hook_lock:
+            _hook_screens.pop((o["backend"], o["pane"]), None)
+
+
+def hook_mark_answered(event_id):
+    with _hook_lock:
+        _hook_answered.add(event_id)
+
+
+def _hook_dialog_from(obj, can_send_keys, pending=0, screen=None):
+    """The popup of one hook event. Claude Code sends permission_prompt for AskUserQuestion too, so the event alone
+    does not say what is asked: `screen(origin)` reads the pane it came from (same rules as Swift
+    PMDialogWatcher.resolveHook). A dialog on the screen → that dialog (question + real options, answered with keys in
+    that pane); a readable screen without a dialog → None (already answered); unreadable / no pane → a neutral popup
+    with no options (never a blind Enter)."""
     at = parse_iso(obj.get("at"))
     if not at or (datetime.datetime.now().astimezone() - at).total_seconds() >= HOOK_MAX_AGE:
         return None
+    if not hook_is_permission(obj):
+        return None             # idle_prompt and other notifications never pop up (older files may still hold one)
     msg = obj.get("message") or ""
     where = os.path.basename(str(obj.get("cwd") or "").rstrip("/\\")) or None
     # paneBackend must travel with the pane: hook_origin() takes a missing one as herdr, so a tmux popup would be
     # answered through herdr, or in another session when herdr says it has no such pane.
-    extra = {"pane": obj.get("pane") or None, "paneBackend": obj.get("paneBackend") or None,
-             "tab": obj.get("tab") or None, "pending": pending}
-    if not hook_is_permission(obj):
-        return None             # idle_prompt and other notifications never pop up (older files may still hold one)
-    return dict({"id": obj["id"], "kind": "permission", "title": where, "question": msg or None,
-                 "options": [{"id": "allow", "label": "allow"}] if can_send_keys else [],
-                 "canCancel": bool(can_send_keys), "canReply": False,
-                 "answerInTerminal": not can_send_keys, "at": obj.get("at")}, **extra)
+    base = {"id": obj["id"], "at": obj.get("at"), "pane": obj.get("pane") or None,
+            "paneBackend": obj.get("paneBackend") or None, "tab": obj.get("tab") or None, "pending": pending}
+    origin = hook_origin(obj)
+    text = (screen or read_pane_screen)(origin) if origin else None
+    if text is not None:
+        from . import agents
+        p = agents.parse_dialog(text)
+        if not p:
+            with _hook_lock:
+                answered = obj["id"] in _hook_answered
+                _hook_answered.discard(obj["id"])
+            if answered:
+                hook_clear(obj["id"])
+            return None
+        opts = [dict(o, id="opt-%d" % o["number"]) for o in p["options"]]
+        other = any(o["isOther"] for o in opts)
+        sig = "|".join([p["question"]] + p["tabs"] + [o["label"] for o in opts])
+        return dict(base, key="%s:%x" % (obj["id"], zlib.crc32(sig.encode("utf-8"))), kind=p["kind"],
+                    title=p["title"] or where, body=p["body"], tabs=p["tabs"], question=p["question"], options=opts,
+                    cursor=p["cursor"], multiSelect=p["multiSelect"], fromScreen=True, fallback=False,
+                    canCancel=True, canReply=other and not p["multiSelect"], answerInTerminal=p["multiSelect"])
+    return dict(base, key=obj["id"], kind="permission", title=where, body=[], tabs=[], question=msg or None,
+                options=[], cursor=1, multiSelect=False, fromScreen=False, fallback=True, canCancel=False,
+                canReply=False, answerInTerminal=True)
 
 
 def hook_is_permission(obj):
@@ -2672,8 +2740,8 @@ def hook_is_permission(obj):
     return typ == "permission_prompt" if typ else "permission" in str(obj.get("message") or "").lower()
 
 
-def hook_dialog(can_send_keys, can_read=False):
-    """The PM popup from the newest open hook event (same rules as PMDialogWatcher.dialog(fromHook:)), or None.
+def hook_dialog(can_send_keys, can_read=False, screen=None):
+    """The PM popup from the newest open hook event (same rules as PMDialogWatcher), or None.
     The dialog carries its pane/tab; "pending" counts the other sessions still waiting."""
     try:
         c = load_config()
@@ -2682,8 +2750,8 @@ def hook_dialog(can_send_keys, can_read=False):
     mode = (c.get("pm") or {}).get("hookPopups", "auto") if isinstance(c.get("pm"), dict) else "auto"
     if mode == "off":
         return None
-    # The web UI does not parse the terminal screen, so hook events are shown on every backend unless "off".
-    live = hook_dialogs(can_send_keys, c)
+    # The web UI does not watch the terminal screen itself, so hook events are shown on every backend unless "off".
+    live = hook_dialogs(can_send_keys, c, screen)
     if not live:
         return None
     d = live[-1]
@@ -2691,7 +2759,7 @@ def hook_dialog(can_send_keys, can_read=False):
     return d
 
 
-def hook_dialogs(can_send_keys, c=None):
+def hook_dialogs(can_send_keys, c=None, screen=None):
     """Every open PM popup (one per session/pane), oldest first; [] when pm.hookPopups is "off"."""
     if c is None:
         try:
@@ -2701,8 +2769,9 @@ def hook_dialogs(can_send_keys, c=None):
     if isinstance(c.get("pm"), dict) and c["pm"].get("hookPopups", "auto") == "off":
         return []
     rules = pm_rules(c)
-    evs = [e for e in hook_events() if pm_session_ok(e, rules)]
-    return [d for d in (_hook_dialog_from(e, can_send_keys) for e in evs) if d]
+    evs = [e for e in hook_events() if pm_session_ok(e, rules)][-6:]     # one pane read per event
+    read = screen or (lambda o: read_pane_screen(o, c))
+    return [d for d in (_hook_dialog_from(e, can_send_keys, screen=read) for e in evs) if d]
 
 
 def hook_clear(event_id):

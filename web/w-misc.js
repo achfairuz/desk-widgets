@@ -336,18 +336,26 @@ export function createMessages(ctx) {
 
 // -- PM dialog ------------------------------------------------------------------------------------------
 
-/** Body of a PM request (shared by the modal and the pmdialog card). Answers only on a user click. */
+/** Heading of a PM request: a popup whose pane could not be read does not claim to know what is asked. */
+export function dialogKindText(d) {
+  if (d.fallback) return t("pm.attention");
+  return d.kind === "permission" ? t("pm.permission") : t("pm.question");
+}
+
+/** Body of a PM request (shared by the modal and the pmdialog card). Answers only on a user click.
+ *  A dialog read from the PM pane's screen shows its own options (a question or a permission prompt); a popup whose
+ *  screen could not be read has none and is answered in the terminal (never a blind Enter). */
 export function dialogContent(d, ctx, onAnswered) {
-  const perm = d.kind === "permission";
   const err = h("p.form-error", { role: "alert" });
   const out = [];
-  out.push(h("p.pm-kind", perm ? t("pm.permission") : t("pm.question")));
-  if (d.title) out.push(h("p.muted", t("pm.where", { dir: d.title })));
+  out.push(h("p.pm-kind", dialogKindText(d)));
+  if (d.title) out.push(h("p.muted", d.fromScreen ? d.title : t("pm.where", { dir: d.title })));
+  if ((d.body || []).length) out.push(h("p.pm-question.pre", d.body.join("\n")));
   if (d.question) out.push(h("p.pm-question.pre", d.question));
-  const answer = async (action, text) => {
+  const answer = async (action, text, option) => {
     err.textContent = "";
     try {
-      await api("POST", "/dialog/answer", { id: d.id, action, text });
+      await api("POST", "/dialog/answer", { id: d.id, action, text, option });
       ctx.toast(t("pm.sent"), "", "ok", 2500);
       if (onAnswered) onAnswered();
       ctx.refresh();
@@ -357,11 +365,21 @@ export function dialogContent(d, ctx, onAnswered) {
     }
   };
   const actions = h("div.row-actions.pm-actions");
+  const opts = (d.options || []).filter((o) => !o.isOther && o.number);
   if (d.answerInTerminal) {
-    out.push(h("p.pm-terminal", t("pm.terminal")));
-  } else if (perm) {
+    out.push(h("p.pm-terminal", d.fallback ? t("pm.unreadable") : d.multiSelect ? t("pm.multi") : t("pm.terminal")));
+  } else if (opts.length) {
+    out.push(h("div.pm-options", opts.map((o) =>
+      button([h("span.pm-opt-label", `${o.number}. ${o.label}`), o.detail ? h("span.pm-opt-detail", o.detail) : null],
+        () => answer("choose", "", o.number), "btn pm-opt" + (o.number === d.cursor ? " current" : ""))
+    )));
+    if (d.canReply) {
+      const id = nextId("pm-answer");
+      const ta = h("textarea", { id, rows: 2 });
+      out.push(h("div.field", h("label", { for: id }, t("pm.other")), ta));
+      actions.appendChild(button(t("pm.reply"), () => (ta.value.trim() ? answer("reply", ta.value.trim()) : ta.focus()), "btn"));
+    }
     if (d.canCancel) actions.appendChild(button(t("pm.cancel"), () => answer("cancel"), "btn ghost pm-cancel"));
-    if ((d.options || []).some((o) => o.id === "allow")) actions.appendChild(button(t("pm.allow"), () => answer("allow"), "btn primary pm-allow"));
   } else if (d.canReply) {
     const id = nextId("pm-answer");
     const ta = h("textarea", { id, rows: 3 });
@@ -388,7 +406,7 @@ export function createPmDialog(ctx) {
   let last = "";
   function update(state) {
     const d = state.dialog;
-    const key = d ? d.id : "";
+    const key = d ? d.key || d.id : "";
     c.el.classList.toggle("has-request", !!d);
     if (key === last && c.body.firstChild) return;
     last = key;

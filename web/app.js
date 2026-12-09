@@ -4,7 +4,7 @@ import { t, getLang, setLang, LANGS } from "./i18n.js";
 import { api, captureToken, getToken, setToken, setAuthHandler, connectEvents } from "./api.js";
 import { button, field, modal, toast, empty, toastHost } from "./ui.js";
 import { createAudit } from "./w-audit.js";
-import { createSchedule, createTimer, createNotes, createMessages, createPmDialog, dialogContent } from "./w-misc.js";
+import { createSchedule, createTimer, createNotes, createMessages, createPmDialog, dialogContent, dialogKindText } from "./w-misc.js";
 import { createPrompt, draft } from "./w-prompt.js";
 import { createAgents, syncAgentPopup } from "./w-agents.js";
 
@@ -310,17 +310,19 @@ function syncDialog(vis) {
     if (!d) dialogHiddenFor = null;
     return;
   }
-  if (dialogHiddenFor === d.id) return;
-  if (dialogModal && dialogShownId === d.id) return;
+  // key: the event id plus what is asked, so the next question of the same dialog pops up again.
+  const dk = d.key || d.id;
+  if (dialogHiddenFor === dk) return;
+  if (dialogModal && dialogShownId === dk) return;
   closeDialogModal();
-  dialogShownId = d.id;
+  dialogShownId = dk;
   const m = modal({
-    title: d.kind === "permission" ? t("pm.permission") : t("pm.question"),
+    title: dialogKindText(d),
     cls: "modal-pm",
     onClose: () => {
       if (dialogModal === m) {
         dialogModal = null;
-        dialogHiddenFor = d.id; // closed without answering: keep it in the pmdialog card only
+        dialogHiddenFor = dk; // closed without answering: keep it in the pmdialog card only
       }
     },
     onCancel: (ev) => {
@@ -335,12 +337,13 @@ function syncDialog(vis) {
   dialogModal = m;
   m.body.append(
     h("div.pm-box", dialogContent(d, ctx, () => {
-      dialogHiddenFor = d.id;
+      dialogHiddenFor = dk;
       closeDialogModal();
     })),
     h("div.row-actions.pm-hide", button(t("pm.hide"), () => m.close(), "link-btn"))
   );
-  const focus = m.body.querySelector("textarea, .pm-allow, button");
+  // Never focus an option: Enter must not answer a question the user has not read.
+  const focus = m.body.querySelector("textarea, .pm-hide button");
   if (focus) focus.focus();
 }
 

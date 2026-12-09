@@ -17,6 +17,9 @@ import AppKit
 // Widget Kalender/Jadwal tidak ikut karena membaca Kalender macOS (izin).
 // Widget alat profil ikut di halamannya: Alat Dev (PR dari cache dev-prs.json, tanpa gh), Alat Desain (app terpasang +
 // file terbaru lewat Spotlight di folder rumah, tautan dari design-tools.json), Kanal Marketing (content-plan.json).
+// `--pm-dialogs`: popup PM dari event hook (permission_prompt pane lain) ke <folder>/macos-<tema>-pmdialog-<nama>.png:
+// `before` (popup generik lama "Ya, izinkan"), `question` (layar AskUserQuestion pane asal terbaca), `permission`
+// (layar "Do you want to proceed?"), `fallback` (layar tidak terbaca: netral, "Buka terminal").
 // `--sizes`: juga lembar ukuran per profil + tema ke <folder>/macos-<profil>-<tema>-sizes.png: Tugas di lebar 360,
 // 460 dan 600, lalu setiap widget profil itu (kecuali Jadwal / herdr / emulator / Prompt) sempit dan lebar.
 enum ScreenshotRenderer {
@@ -42,14 +45,15 @@ enum ScreenshotRenderer {
             }
         }
         let code = MainActor.assumeIsolated {
-            render(to: dir, details: details, agents: args.contains("--agents"), profiles: profiles, sizes: args.contains("--sizes"))
+            render(to: dir, details: details, agents: args.contains("--agents"), profiles: profiles, sizes: args.contains("--sizes"),
+                   pmDialogs: args.contains("--pm-dialogs"))
         }
         exit(code)
     }
 
     @MainActor
     static func render(to dir: URL, details: [String] = [], agents: Bool = false,
-                       profiles: [ProfileKind] = [.developer], sizes: Bool = false) -> Int32 {
+                       profiles: [ProfileKind] = [.developer], sizes: Bool = false, pmDialogs: Bool = false) -> Int32 {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let audit = AuditStore()
         let timer = TimerStore()
@@ -114,7 +118,48 @@ enum ScreenshotRenderer {
                                 .environment(\.palette, kind.palette))))
             }
         }
+        var pmJobs: [(ThemeKind, String, AnyView, PMDialog)] = []
+        if pmDialogs {
+            for kind in ThemeKind.allCases {
+                for (n, d) in pmDialogSamples() {
+                    pmJobs.append((kind, "macos-\(kind.rawValue)-pmdialog-\(n).png",
+                                   AnyView(PMDialogCard().padding(20).background(ScreenshotPage.backdrop(kind))
+                                      .environment(\.palette, kind.palette)), d))
+                }
+            }
+        }
+        for (kind, name, page, d) in pmJobs {
+            PMDialogWatcher.shared.preview(d)          // PMDialogCard membaca popup dari watcher bersama
+            failed = !renderJob(kind, name, page, dir) || failed
+        }
+        if pmDialogs { PMDialogWatcher.shared.preview(nil) }
         for (kind, name, page) in jobs {
+            failed = !renderJob(kind, name, page, dir) || failed
+        }
+        return failed ? 1 : 0
+    }
+
+    /// Contoh popup PM dari event hook sesi lain (tab "bug-2"), sebelum dan sesudah layar pane asal dibaca.
+    @MainActor
+    static func pmDialogSamples() -> [(String, PMDialog)] {
+        let origin = PaneOrigin(pane: "w1:p40", backend: .herdr, tab: "bug-2")
+        // Popup generik lama: satu tombol "Ya, izinkan" yang mengirim Enter (diam-diam memilih opsi 1).
+        let before = PMDialog(kind: .permission, tabs: [], title: "pm", body: [], question: "Claude needs your permission",
+                              options: [.init(number: 1, label: "Ya, izinkan", detail: "Enter — pilihan pertama di terminal", isOther: false)],
+                              cursor: 1, multiSelect: false, source: .hook, hookID: "x", origin: origin)
+        let ev: [String: Any] = ["id": "x", "at": ISO8601DateFormatter().string(from: Date()), "type": "permission_prompt",
+                                 "message": "Claude needs your permission", "cwd": "/Users/me/pm", "pane": origin.pane, "tab": "bug-2"]
+        guard let g = PMDialogWatcher.dialog(fromHook: ev, canSendKeys: true) else { return [("before", before)] }
+        var out = [("before", before)]
+        if let q = PMDialogWatcher.resolveHook(g, screen: SelfTest.askScreen) { out.append(("question", q)) }
+        if let p = PMDialogWatcher.resolveHook(g, screen: SelfTest.permScreen) { out.append(("permission", p)) }
+        out.append(("fallback", g))
+        return out
+    }
+
+    @MainActor
+    private static func renderJob(_ kind: ThemeKind, _ name: String, _ page: AnyView, _ dir: URL) -> Bool {
+        do {   // satu halaman offscreen -> PNG
             let host = NSHostingView(rootView: page)
             let size = host.fittingSize
             let win = NSWindow(contentRect: NSRect(x: -20000, y: -20000, width: size.width, height: size.height),
@@ -128,25 +173,23 @@ enum ScreenshotRenderer {
             let out = dir.appendingPathComponent(name)
             guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
                 print("GAGAL: \(out.lastPathComponent)")
-                failed = true
-                continue
+                return false
             }
             host.cacheDisplay(in: host.bounds, to: rep)
             win.close()
             guard let png = rep.representation(using: .png, properties: [:]) else {
                 print("GAGAL: \(out.lastPathComponent)")
-                failed = true
-                continue
+                return false
             }
             do {
                 try png.write(to: out)
                 print("\(out.path) \(rep.pixelsWide)x\(rep.pixelsHigh)")
+                return true
             } catch {
                 print("GAGAL: \(out.path): \(error)")
-                failed = true
+                return false
             }
         }
-        return failed ? 1 : 0
     }
 }
 

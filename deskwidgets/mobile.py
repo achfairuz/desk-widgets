@@ -474,15 +474,18 @@ def _dialogs(c):
 
 
 def _dialog_action(d):
-    opts = []
-    if d["kind"] == "permission" and d["options"]:
-        opts.append({"id": "allow", "label": "Izinkan", "description": "Enter pada pilihan yang disorot di terminal PM"})
+    # Options of a dialog read from the PM pane's screen (question or permission), as shown in the terminal. A popup
+    # whose screen could not be read has none: it is answered in the terminal (never a blind Enter).
+    opts = [{"id": o["id"], "label": o["label"], "description": o.get("detail") or ""}
+            for o in d["options"] if not o["isOther"]] if not d["multiSelect"] else []
     if d["canCancel"]:
         opts.append({"id": "cancel", "label": "Batalkan", "description": "Esc di terminal PM"})
+    sub = "Izin · " if d["kind"] == "permission" and not d["fallback"] else ""
+    if d["answerInTerminal"]:
+        sub = "Jawab di terminal · "
     return {"id": "dlg-" + d["id"], "kind": "pmQuestion", "source": d.get("tab") or d.get("pane") or "PM",
-            "pane": d.get("pane") or "", "at": d.get("at"), "title": d.get("question") or "PM menunggu jawaban",
-            "subtitle": ("Izin · " if d["kind"] == "permission" else "") + (d.get("title") or ""),
-            "options": opts, "canReply": bool(d["canReply"])}
+            "pane": d.get("pane") or "", "at": d.get("at"), "title": d.get("question") or "PM menunggu tanggapan",
+            "subtitle": sub + (d.get("title") or ""), "options": opts, "canReply": bool(d["canReply"])}
 
 
 def _perm_action(a):
@@ -522,11 +525,19 @@ def answer(action_id, body, c=None):
         d = next((x for x in _dialogs(c) if x["id"] == aid[4:]), None)
         if not d:
             raise ApiError(409, "gone", "Pertanyaan ini sudah tidak terbuka.")
-        if opt == "allow":
+        option = None
+        if opt.startswith("opt-"):
+            o = next((x for x in d["options"] if x["id"] == opt and not x["isOther"]), None)
+            if not o or d["multiSelect"]:
+                raise ApiError(400, "bad_request", "Opsi ini tidak ada; jawab di terminal.")
+            action, option = "choose", o["number"]
+        elif opt == "allow":
             if d["kind"] != "permission" or not d["options"]:
                 raise ApiError(400, "bad_request", "Tidak bisa diizinkan dari sini; jawab di terminal.")
             action = "allow"
         elif opt in ("cancel", "deny"):
+            if not d["canCancel"]:
+                raise ApiError(400, "bad_request", "Tidak bisa dibatalkan dari sini; jawab di terminal.")
             action = "cancel"
         elif text:
             if not d["canReply"]:
@@ -534,7 +545,7 @@ def answer(action_id, body, c=None):
             action = "reply"
         else:
             raise ApiError(400, "bad_request", "Isi optionId atau text.")
-        err, r = backends.answer_dialog(d, action, text, _item(body.get("item")), core.profile_name(c))
+        err, r = backends.answer_dialog(d, action, text, _item(body.get("item")), core.profile_name(c), option=option)
         if err:
             raise ApiError(502, "send_failed", err)
         return {"ok": True, "id": aid, "sent": action, "pane": r.get("target")}
