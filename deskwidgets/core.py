@@ -909,7 +909,8 @@ def owner_tag(env=None, c=None):
         if lay:
             tid = lay["panes"].get(o["pane"]) or o.get("tabId") or ""
             wid = o.get("workspaceId") or o["pane"].split(":")[0]
-            if not pm_workspace_ok(lay["workspaces"].get(wid, ""), pm_rules(c)):
+            rules = pm_rules(c)
+            if not pm_workspace_ok(lay["workspaces"].get(wid, ""), rules) and not _herdr_pm_tab(o, rules, c, lay):
                 return None
             tab = lay["tabs"].get(tid, "")
     tab = tab or _known_tab(o)
@@ -2217,10 +2218,12 @@ def herdr_layout(c=None):
         return None
     tabs, _ = herdr_json(["tab", "list"], c)
     wss, _ = herdr_json(["workspace", "list"], c)
-    out = {"panes": {}, "tabs": {}, "workspaces": {}}
+    out = {"panes": {}, "tabs": {}, "workspaces": {}, "paneLabels": {}, "agents": {}}
     for p in panes.get("panes") or []:
         if isinstance(p, dict) and p.get("pane_id"):
             out["panes"][p["pane_id"]] = p.get("tab_id") or ""
+            out["paneLabels"][p["pane_id"]] = str(p.get("label") or "")
+            out["agents"][p["pane_id"]] = str(p.get("agent") or "")
     for t in (tabs or {}).get("tabs") or []:
         if isinstance(t, dict) and t.get("tab_id"):
             out["tabs"][t["tab_id"]] = str(t.get("label") or "")
@@ -2246,6 +2249,10 @@ def _tmux_label(pane, c=None):
 # - Only when the workspace is unknown (tmux, pm.workspaces []): pm.cwd (a path or a list), and the session cwd
 #   must be EXACTLY one of them (every worktree lives below the home folder). Without pm.cwd: pm.acceptAllSessions.
 DEFAULT_PM_WORKSPACES = ["pm"]
+# - pm.tabs (default ["pm"], [] = off): a herdr pane in a tab with this label (or pane label "<ws>/pm") is the PM
+#   session of its workspace (one PM per repo workspace: stack/pm, app/pm…) even when that workspace is not in
+#   pm.workspaces. Other tabs of those workspaces (prog-1, github) still never count.
+DEFAULT_PM_TABS = ["pm"]
 
 
 def _str_list(v):
@@ -2267,9 +2274,21 @@ def pm_rules(c=None):
             c = {}
     pm = c.get("pm") if isinstance(c.get("pm"), dict) else {}
     ws = pm.get("workspaces", DEFAULT_PM_WORKSPACES)
+    tabs = pm.get("tabs", DEFAULT_PM_TABS)
     return {"cwds": [_real(x) for x in _str_list(pm.get("cwd"))],
             "workspaces": [x.lower() for x in _str_list(ws)],
+            "tabs": [x.lower() for x in _str_list(tabs)],
             "acceptAll": bool(pm.get("acceptAllSessions"))}
+
+
+def pm_tab_ok(tab, rules, pane_label=""):
+    """A herdr pane in a PM tab of a repo workspace: tab label one of pm.tabs (default ["pm"]), or a pane label
+    "<workspace>/<pm tab>" (bash ~/.claude/herdr/setup-tim.sh names the PM pane of workspace stack "stack/pm")."""
+    t = str(tab or "").strip().lower()
+    if t and t in rules.get("tabs", []):
+        return True
+    pl = str(pane_label or "").strip().lower()
+    return "/" in pl and pl.rsplit("/", 1)[1] in rules.get("tabs", [])
 
 
 def pm_workspace_ok(name, rules):
@@ -2292,6 +2311,8 @@ def pm_cwd_ok(cwd, rules, role=""):
 
 def pm_session_ok(s, rules):
     """A pm-sessions.json entry still counts as a PM session under the current rules?"""
+    if s.get("backend", "herdr") == "herdr" and s.get("workspace") and pm_tab_ok(s.get("tab"), rules):
+        return True                                  # "<ws>/pm" tab of a repo workspace
     if not pm_workspace_ok(s.get("workspace"), rules):
         return False
     if s.get("role") == "pm" or pm_workspace_listed(s.get("workspace"), rules):
@@ -2417,24 +2438,147 @@ def sessions_prune(c=None, alive=None):
     return [s for s in ss if (s["backend"], s["pane"]) not in keys]
 
 
-def route(c=None, origin=None, pick=None, alive=None, owner=None, claude=None):
+# ---------------------------------------------------------------------------------------------------------
+# PM per repo
+#
+# One PM session per repo (herdr: workspace "stack" with tab "pm"; tmux/other terminals: a pane or a session that
+# works in the repo folder). When the owner of a task is gone, text about the task goes to the PM of the task's repo.
+# Config per repo (all optional): repos[].pm = pane/target of that repo's PM ("pm:0.1" for tmux, "w2:p1" for herdr;
+# terminal.backend herdr/tmux only), repos[].path = local folder of the repo (a PM session whose cwd is in it is that
+# repo's PM), repos[].workspace = herdr workspace (default: the repo label). Same rules in Sources/PMSessions.swift
+# RepoPM.
+
+PR_REF = re.compile(r"(?<![\w/])(?:([A-Za-z][\w.-]*(?:/[\w.-]+)?)#|#)(\d{1,7})\b")
+
+
+def repo_conf(c, repo):
+    """{"pm","path","workspace"} for repo dict `repo` (from repos(c)): the raw repos[] entry, defaults filled."""
+    raw = {}
+    for r in c.get("repos", []) if isinstance(c.get("repos"), list) else []:
+        if not isinstance(r, dict):
+            continue
+        n = str(r.get("name") or "").strip()
+        if n.split("/")[-1].lower() == repo["name"].lower() and \
+                str(r.get("label") or n.split("/")[-1]).strip().lower() == repo["label"].lower():
+            raw = r
+            break
+    path_ = str(raw.get("path") or "").strip()
+    return {"pm": str(raw.get("pm") or "").strip(), "path": _real(path_) if path_ else "",
+            "workspace": str(raw.get("workspace") or repo["label"]).strip().lower()}
+
+
+def task_repo(it, c):
+    """The repo (repos(c) entry) task `it` belongs to, or None: field "repo", then the PR references in "pr" and in
+    the task text ("stack#760"; "#760" = the default repo)."""
+    if not isinstance(it, dict):
+        return None
+    if it.get("repo"):
+        r = find_repo(c, str(it["repo"]).split("#")[0].strip())
+        if r:
+            return r
+    default = eff(c)["default"]
+    for f in ("pr", "task", "title"):
+        v = it.get(f)
+        for t in (v if isinstance(v, list) else [v]):
+            for m in PR_REF.finditer(str(t or "")):
+                r = find_repo(c, m.group(1)) if m.group(1) else (find_repo(c, default) if default else None)
+                if r:
+                    return r
+    return None
+
+
+def item_repo(iid, profile=None, c=None):
+    """task_repo() of task `iid` (ids are strings: "81", "#81" and 81 all match); None when unknown."""
+    iid = str(iid or "").lstrip("#").strip()
+    if not iid:
+        return None
+    c = c if c is not None else load_config()
+    try:
+        items = audit_read(profile)["items"]
+    except DeskError:
+        return None
+    return task_repo(next((i for i in items if str(i.get("id")) == iid), None), c)
+
+
+def repo_pm_candidates(c, repo, sessions=None, lay=None):
+    """Panes that may hold the PM of `repo`, best first: repos[].pm, recorded PM sessions in the repo folder or the
+    repo's herdr workspace, herdr panes "<ws>/pm" (lay: herdr_layout(), False = do not ask herdr)."""
+    e = eff(c)
+    rc = repo_conf(c, repo)
+    rules = pm_rules(c)
+    out = []
+    if rc["pm"] and e["backend"] in ROUTE_BACKENDS:
+        out.append({"backend": e["backend"], "pane": rc["pm"], "tab": "", "via": "repos[].pm"})
+    for s in (sessions if sessions is not None else sessions_read(c)):
+        cwd = s.get("cwd") or ""
+        if (rc["path"] and cwd and _inside(_real(cwd), rc["path"])) or \
+                (str(s.get("workspace") or "").lower() == rc["workspace"] and pm_tab_ok(s.get("tab"), rules)):
+            out.append({"backend": s["backend"], "pane": s["pane"], "tab": session_label(s), "via": "sesi"})
+    if lay is None and (e["backend"] == "herdr" or any(x["backend"] == "herdr" for x in out)):
+        lay = herdr_layout(c)
+    if lay:
+        wids = [w for w, l in lay["workspaces"].items() if l.strip().lower() == rc["workspace"]]
+        for pane, tid in sorted(lay["panes"].items()):
+            if (pane.split(":")[0] in wids or tid.split(":")[0] in wids) and \
+                    pm_tab_ok(lay["tabs"].get(tid, ""), rules, lay.get("paneLabels", {}).get(pane, "")) and \
+                    lay.get("agents", {}).get(pane) == "claude":
+                out.append({"backend": "herdr", "pane": pane,
+                            "tab": lay.get("paneLabels", {}).get(pane) or lay["tabs"].get(tid, ""), "via": "herdr"})
+    seen, uniq = set(), []
+    for x in out:
+        if (x["backend"], x["pane"]) not in seen:
+            seen.add((x["backend"], x["pane"]))
+            uniq.append(x)
+    return uniq
+
+
+def repo_pm(c, repo, claude, skip=(), sessions=None, lay=None):
+    """The first repo_pm_candidates() pane that still holds Claude (claude(b, p) not False), else None."""
+    if not repo:
+        return None
+    for x in repo_pm_candidates(c, repo, sessions, lay):
+        if x["pane"] not in skip and claude(x["backend"], x["pane"]) is not False:
+            return x
+    return None
+
+
+def route(c=None, origin=None, pick=None, alive=None, owner=None, claude=None, repo=None, layout=None):
     """Where to send text. Returns {"backend","target","source","tab","note"}.
 
     `owner` (item_owner(): the text is about a task) wins over origin and pick while its pane still holds a
     Claude session; otherwise the other rules apply and `note` says why.
 
-    source: "owner", "origin" (the pane that asked: popup / message / prompt reply), "picked" (session chosen in the
-    Prompt widget), "active" (PM session used last), "fixed" (terminal.follow = fixed) or "config"
-    (terminal.target, nothing recorded yet). `note` explains a fallback (origin pane gone).
+    `repo` (item_repo(): the repo of that task): when the owner is gone, the PM of that repo (repo_pm) gets the text.
+
+    source: "owner", "repo" (PM of the task's repo), "origin" (the pane that asked: popup / message / prompt reply),
+    "picked" (session chosen in the Prompt widget), "active" (PM session used last), "fixed" (terminal.follow =
+    fixed), "config" (terminal.target, nothing recorded yet) or "none": terminal.target is a herdr/tmux pane that is
+    gone and no live PM session is known; then "error" says so and nothing may be sent (never to a dead pane).
+    `note` explains a fallback (origin pane gone). Backends that cannot check a pane (terminal, clipboard) always
+    keep terminal.target.
     """
     c = c if c is not None else load_config()
     e = eff(c)
     alive = alive or (lambda b, p: pane_alive(b, p, c))
+    claude = claude or (lambda b, p: pane_claude(b, p, c))
+    lay = layout
+
+    def find_pm(rp, skip=()):
+        nonlocal lay
+        if not rp:
+            return None
+        if lay is None:
+            lay = (herdr_layout(c) or False) if e["backend"] == "herdr" or any(
+                s.get("backend") == "herdr" for s in sessions_read(c)) else False
+        return repo_pm(c, rp, claude, skip, lay=lay)
+
+    def pm_name(rp, x):
+        return "PM %s (%s)" % (rp["label"], x["tab"] or x["pane"])
     note = None
     gone = None
     if isinstance(owner, dict) and owner.get("pane") and (owner.get("backend") or "herdr") in ROUTE_BACKENDS:
         wb = owner.get("backend") or "herdr"
-        if (claude or (lambda b, p: pane_claude(b, p, c)))(wb, owner["pane"]) is not False:
+        if claude(wb, owner["pane"]) is not False:
             tab = next((session_label(s) for s in sessions_read(c) if s["pane"] == owner["pane"]), "")
             return {"backend": wb, "target": owner["pane"], "source": "owner",
                     "tab": tab or owner.get("tab") or "", "note": None}
@@ -2442,6 +2586,10 @@ def route(c=None, origin=None, pick=None, alive=None, owner=None, claude=None):
             ("%s (%s)" % (owner["tab"], owner["pane"])) if owner.get("tab") else owner["pane"])
         if isinstance(origin, dict) and origin.get("pane") == owner["pane"]:
             origin = None
+        x = find_pm(repo, skip=(owner["pane"],))
+        if x:
+            return {"backend": x["backend"], "target": x["pane"], "source": "repo", "tab": x["tab"] or "",
+                    "note": "%s — dikirim ke %s" % (gone, pm_name(repo, x))}
     if isinstance(origin, dict) and origin.get("pane"):
         ob = origin.get("backend") or origin.get("paneBackend") or "herdr"
         if ob in ROUTE_BACKENDS:
@@ -2465,6 +2613,25 @@ def route(c=None, origin=None, pick=None, alive=None, owner=None, claude=None):
         if note:
             r["note"] = "%s — dikirim ke sesi aktif %s" % (note, session_label(s))
         return r
+    if e["backend"] in ROUTE_BACKENDS and e["target"] and alive(e["backend"], e["target"]) is False:
+        # terminal.target is a pane that is gone: never send there. A live PM session (even with follow fixed),
+        # else the PM of the task's repo / the default repo, else an error.
+        dead = "terminal.target %s sudah tidak ada" % e["target"]
+        why = "; ".join(x for x in (note, dead) if x)
+        tried = set(s["pane"] for _, s in cands)
+        for s in ss:
+            if s["pane"] in tried or alive(s["backend"], s["pane"]) is False:
+                continue
+            return {"backend": s["backend"], "target": s["pane"], "source": "active", "tab": session_label(s),
+                    "note": "%s — dikirim ke sesi PM %s" % (why, session_label(s))}
+        rp = repo or (find_repo(c, e["default"]) if e["default"] else None)
+        x = find_pm(rp)
+        if x:
+            return {"backend": x["backend"], "target": x["pane"], "source": "repo", "tab": x["tab"] or "",
+                    "note": "%s — dikirim ke %s" % (why, pm_name(rp, x))}
+        err = "tidak ada sesi PM yang hidup%s (%s); pilih sesi di widget atau atur terminal.target" % (
+            (" untuk repo %s" % rp["label"]) if rp else "", why)
+        return {"backend": e["backend"], "target": "", "source": "none", "tab": "", "note": None, "error": err}
     r = {"backend": e["backend"], "target": e["target"], "source": "fixed" if e["follow"] == "fixed" else "config",
          "tab": "", "note": None}
     if note:
@@ -2548,6 +2715,17 @@ def herdr_workspace_label(wid, c=None):
     return ""
 
 
+def _herdr_pm_tab(origin, rules, c=None, lay=None):
+    """The herdr pane `origin` sits in a PM tab (pm_tab_ok)?"""
+    if not rules.get("tabs"):
+        return False
+    lay = lay if lay is not None else herdr_layout(c)
+    if not lay:
+        return False
+    tid = lay["panes"].get(origin["pane"]) or origin.get("tabId") or ""
+    return pm_tab_ok(lay["tabs"].get(tid, ""), rules, lay.get("paneLabels", {}).get(origin["pane"], ""))
+
+
 def pm_session_check(origin, env, cwd, c=None):
     """(ok, reason, role, workspace label) for the session that runs a hook / notify (rules: pm_rules)."""
     rules = pm_rules(c)
@@ -2559,6 +2737,8 @@ def pm_session_check(origin, env, cwd, c=None):
         wid = origin.get("workspaceId") or (origin["pane"].split(":")[0] if ":" in origin["pane"] else "")
         ws = herdr_workspace_label(wid, c)
         if not pm_workspace_ok(ws, rules):
+            if _herdr_pm_tab(origin, rules, c):
+                return True, "", role, ws               # the PM tab of a repo workspace (stack/pm)
             return False, "workspace %s" % ws, role, ws
         if pm_workspace_listed(ws, rules):
             return True, "", role, ws

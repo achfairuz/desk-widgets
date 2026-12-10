@@ -10,16 +10,19 @@ from deskwidgets import backends, core
 class FakeHerdr(object):
     """Stands in for `herdr pane list / tab list / workspace list / pane get` (core.herdr_json)."""
 
-    def __init__(self, panes, workspaces=None):
+    def __init__(self, panes, workspaces=None, labels=None):
         self.panes = dict(panes)            # pane_id -> (tab_id, tab label)
         self.workspaces = dict(workspaces or {"w1": "pm"})
+        self.labels = dict(labels or {})    # pane_id -> pane label ("stack/pm")
         self.calls = []
         self.shells = set()                 # panes without a Claude session
 
     def __call__(self, args, c=None):
         self.calls.append(list(args))
         if args[:2] == ["pane", "list"]:
-            return {"panes": [{"pane_id": p, "tab_id": t} for p, (t, _) in self.panes.items()]}, None
+            return {"panes": [{"pane_id": p, "tab_id": t, "workspace_id": p.split(":")[0],
+                               "label": self.labels.get(p), "agent": None if p in self.shells else "claude"}
+                              for p, (t, _) in self.panes.items()]}, None
         if args[:2] == ["tab", "list"]:
             return {"tabs": [{"tab_id": t, "label": l, "workspace_id": t.split(":")[0]}
                              for _, (t, l) in self.panes.items()]}, None
@@ -523,3 +526,203 @@ class TaskOwnerServerTest(ServerTest):
         self.assertEqual((st, body["entry"]["pane"]), (200, "w1:p32"))
         self.assertIn("agent prompt w1:p32", self.log())
         self.assertNotIn("w1:p34", self.log())
+
+
+class RepoPMTest(DataDirTest):
+    """The owner of a task is gone: the text goes to the PM of the task's repo (herdr "<ws>/pm", a PM session in the
+    repo folder, repos[].pm); a terminal.target pane that is gone is never used."""
+
+    REPOS = [{"owner": "o", "name": "tickethub-app", "label": "app"},
+             {"owner": "o", "name": "tickethub-stack", "label": "stack"},
+             {"owner": "o", "name": "tickethub-bot", "label": "bot"}]
+
+    def setUp(self):
+        DataDirTest.setUp(self)
+        self.herdr = FakeHerdr({"w1:p3T": ("w1:t1C", "mobile"),
+                                "wY:p1": ("wY:t1", "pm"), "wY:p2": ("wY:t2", "prog-1 · fix ← pm-stack"),
+                                "wZ:p1": ("wZ:t1", "pm")},
+                               workspaces={"w1": "pm", "wY": "stack", "wZ": "app"},
+                               labels={"wY:p1": "stack/pm", "wY:p2": "stack/prog-1", "wZ:p1": "app/pm"})
+        self._orig = core.herdr_json
+        core.herdr_json = self.herdr
+        # The user's setup: follow fixed, terminal.target a pane that no longer exists.
+        self.write_json("config.json", {"version": 2, "default": "app", "repos": self.REPOS,
+                                        "terminal": {"backend": "herdr", "target": "w1:p34", "follow": "fixed"}})
+        self.write_json("audit.json", {"items": [
+            {"id": "81", "task": "Cara 1: cache Agoda 5.200 hotel (#760)", "status": "berjalan",
+             "owner": {"pane": "w1:p2E", "paneBackend": "herdr", "tab": "mobile_2"}},
+            {"id": "82", "task": "Fix login", "pr": "stack#901", "status": "review",
+             "owner": {"pane": "w1:p2E", "paneBackend": "herdr", "tab": "mobile_2"}},
+            {"id": "83", "task": "Tanpa PR", "status": "belum",
+             "owner": {"pane": "w1:p2E", "paneBackend": "herdr", "tab": "mobile_2"}}]})
+
+    def tearDown(self):
+        core.herdr_json = self._orig
+        DataDirTest.tearDown(self)
+
+    def log(self):
+        p = os.path.join(self.home, "prompt-dryrun.log")
+        if not os.path.exists(p):
+            return ""
+        with open(p, encoding="utf-8") as f:
+            return f.read()
+
+    def test_task_repo_from_pr_and_text_and_string_ids(self):
+        c = core.load_config()
+        self.assertEqual(core.item_repo("81", c=c)["label"], "app")          # "#760" = default repo
+        self.assertEqual(core.item_repo(81, c=c)["label"], "app")            # ids are strings in audit.json
+        self.assertEqual(core.item_repo("#82", c=c)["label"], "stack")
+        self.assertIsNone(core.item_repo("83", c=c))
+        self.assertIsNone(core.item_repo("99", c=c))
+
+    def test_owner_gone_goes_to_repo_pm(self):
+        be, r = backends.routed(item="82")
+        self.assertEqual((r["source"], r["target"], be.target), ("repo", "wY:p1", "wY:p1"))
+        self.assertIn("mobile_2 (w1:p2E)", r["note"])
+        self.assertIn("PM stack (stack/pm)", r["note"])
+        # Task #81 of the bug report: "#760" -> default repo app -> app/pm.
+        be, r = backends.routed(item=81)
+        self.assertEqual((r["source"], be.target), ("repo", "wZ:p1"))
+        err, entry, be, r = backends.send_prompt(core.load_config(), "ini hapus aja", item="81")
+        self.assertIsNone(err)
+        self.assertEqual((entry["status"], entry["pane"]), ("dry-run", "wZ:p1"))
+        self.assertIn("agent prompt wZ:p1", self.log())
+        self.assertNotIn("w1:p34", self.log())
+
+    def test_repo_pm_without_claude_or_programmer_tab_is_skipped(self):
+        self.herdr.shells.add("wY:p1")             # stack/pm is a shell; stack/prog-1 runs Claude but is no PM
+        r = backends.routed(item="82")[1]
+        self.assertNotEqual(r["target"], "wY:p2")
+        self.assertNotEqual(r["target"], "w1:p34")
+
+    def test_dead_target_and_no_pm_is_an_error_not_sent(self):
+        self.herdr.shells.update(["wY:p1", "wZ:p1"])
+        be, r = backends.routed(item="82")
+        self.assertEqual((r["source"], r["target"]), ("none", ""))
+        self.assertIn("tidak ada sesi PM yang hidup untuk repo stack", r["error"])
+        self.assertIn("terminal.target w1:p34 sudah tidak ada", r["error"])
+        err, entry, be, r = backends.send_prompt(core.load_config(), "ini hapus aja", item="82")
+        self.assertIn("pilih sesi di widget", err)
+        self.assertEqual(entry["status"], "gagal")
+        self.assertNotIn("pane", entry)
+        self.assertEqual(self.log(), "")
+        # Keys (popup answers) are refused the same way.
+        self.assertIn("tidak ada sesi PM", be.send_keys(["enter"]))
+
+    def test_dead_target_uses_live_session_then_default_repo_pm(self):
+        # No task: a live PM session wins over the dead pinned target (follow fixed).
+        core.session_touch({"backend": "herdr", "pane": "w1:p3T"}, "UserPromptSubmit", "/x", c=core.load_config())
+        r = core.route()
+        self.assertEqual((r["source"], r["target"], r["tab"]), ("active", "w1:p3T", "mobile"))
+        self.assertIn("w1:p34", r["note"])
+        # No session either: the PM of the default repo.
+        del self.herdr.panes["w1:p3T"]
+        r = core.route()
+        self.assertEqual((r["source"], r["target"]), ("repo", "wZ:p1"))
+        self.assertIn("PM app (app/pm)", r["note"])
+
+    def test_live_target_unchanged(self):
+        c = core.load_config()
+        c["terminal"]["target"] = "w1:p3T"
+        core.save_config(c)
+        self.assertEqual(core.route()["source"], "fixed")
+        self.assertEqual(backends.routed(item="83")[1]["target"], "w1:p3T")    # no repo: usual rules
+
+    def test_pm_tab_of_repo_workspace_is_a_pm_session(self):
+        rules = core.pm_rules(core.load_config())
+        self.assertTrue(core.pm_session_ok({"pane": "wY:p1", "backend": "herdr", "workspace": "stack", "tab": "pm"}, rules))
+        self.assertFalse(core.pm_session_ok({"pane": "wY:p2", "backend": "herdr", "workspace": "stack",
+                                             "tab": "prog-1 · fix ← pm-stack"}, rules))
+        env = {"HERDR_PANE_ID": "wY:p1", "HERDR_TAB_ID": "wY:t1", "HERDR_WORKSPACE_ID": "wY"}
+        core.hook(json.dumps({"hook_event_name": "Notification", "cwd": "/r/stack", "session_id": "s1",
+                              "message": "Claude needs your permission to use Bash"}), env=env)
+        env2 = {"HERDR_PANE_ID": "wY:p2", "HERDR_TAB_ID": "wY:t2", "HERDR_WORKSPACE_ID": "wY"}
+        core.hook(json.dumps({"hook_event_name": "Notification", "cwd": "/r/stack", "session_id": "s2",
+                              "message": "Claude needs your permission to use Bash"}), env=env2)
+        self.assertEqual([(s["pane"], s["tab"], s["workspace"]) for s in core.sessions_read()],
+                         [("wY:p1", "pm", "stack")])
+        self.assertEqual([e["pane"] for e in core.hook_events()], ["wY:p1"])
+        # pm.tabs [] turns the rule off.
+        c = core.load_config()
+        c["pm"] = {"tabs": []}
+        core.save_config(c)
+        self.assertEqual(core.sessions_read(), [])
+
+
+class RepoPMOtherBackendsTest(DataDirTest):
+    """Without herdr: repos[].pm (tmux pane) and PM sessions whose cwd is in repos[].path; backends that cannot check a
+    pane (terminal, clipboard) keep terminal.target."""
+
+    def setUp(self):
+        DataDirTest.setUp(self)
+        self.stack = os.path.join(self.home, "src", "tickethub-stack")
+        os.makedirs(os.path.join(self.stack, "wt"))
+        self._orig = core.herdr_json
+        core.herdr_json = lambda args, c=None: (None, None)          # no herdr on this machine
+        self.tasks()
+
+    def tasks(self):
+        self.write_json("audit.json", {"items": [
+            {"id": "82", "task": "Fix login", "pr": "stack#901", "status": "review",
+             "owner": {"pane": "%9", "paneBackend": "tmux", "tab": "pm:old"}}]})
+
+    def tearDown(self):
+        core.herdr_json = self._orig
+        DataDirTest.tearDown(self)
+
+    def config(self, backend, target, **stack):
+        self.write_json("config.json", {"version": 2, "default": "app", "repos": [
+            {"owner": "o", "name": "tickethub-app", "label": "app"},
+            dict({"owner": "o", "name": "tickethub-stack", "label": "stack"}, **stack)],
+            "terminal": {"backend": backend, "target": target, "follow": "fixed"}})
+        return core.load_config()
+
+    def claude_except(self, *gone):
+        return lambda b, p: False if p in gone else None
+
+    def test_tmux_repos_pm(self):
+        c = self.config("tmux", "pm:0.0", pm="pm:0.1")
+        r = core.route(c, owner=core.item_owner("82"), repo=core.item_repo("82", c=c),
+                       claude=self.claude_except("%9"), alive=lambda b, p: None)
+        self.assertEqual((r["source"], r["backend"], r["target"]), ("repo", "tmux", "pm:0.1"))
+        self.assertIn("PM stack (pm:0.1)", r["note"])
+        be = backends.for_route(r, c)
+        self.assertEqual((be.kind, be.target), ("tmux", "pm:0.1"))
+
+    def test_tmux_session_in_repo_path(self):
+        c = self.config("tmux", "pm:0.0", path=self.stack)
+        core.session_touch({"backend": "tmux", "pane": "%4"}, "UserPromptSubmit", os.path.join(self.stack, "wt"),
+                           c=c, role="pm")
+        core.session_touch({"backend": "tmux", "pane": "%2"}, "UserPromptSubmit", self.home, c=c, role="pm")
+        r = core.route(c, owner=core.item_owner("82"), repo=core.item_repo("82", c=c),
+                       claude=self.claude_except("%9"), alive=lambda b, p: None)
+        self.assertEqual((r["source"], r["target"]), ("repo", "%4"))
+
+    def test_tmux_dead_target_without_pm_is_an_error(self):
+        c = self.config("tmux", "pm:0.0")
+        r = core.route(c, owner=core.item_owner("82"), repo=core.item_repo("82", c=c),
+                       claude=self.claude_except("%9"), alive=lambda b, p: False if p == "pm:0.0" else None)
+        self.assertEqual(r["source"], "none")
+        self.assertIn("repo stack", r["error"])
+        self.assertIn("tidak ada sesi PM", backends.for_route(r, c).send("x"))
+
+    def test_terminal_and_clipboard_keep_the_target(self):
+        for backend in ("terminal", "clipboard"):
+            self.tasks()
+            c = self.config(backend, "1:2", pm="pm:0.1")
+            # The owner's pane is gone; repos[].pm is a tmux pane this backend cannot address; the target cannot
+            # be checked: it is still used (no false "gagal"), with a note.
+            r = core.route(c, owner=core.item_owner("82"), repo=core.item_repo("82", c=c),
+                           claude=self.claude_except("%9"))
+            self.assertEqual((r["source"], r["target"]), ("fixed", "1:2"), backend)
+            self.assertIn("pm:old (%9)", r["note"])
+            self.assertNotIn("error", r)
+            be = backends.for_route(r, c)
+            self.assertEqual(be.kind, backend)
+            if backend == "terminal":                       # clipboard needs a clipboard tool on the test machine
+                self.assertIsNone(be.send("halo"), backend)
+            # A task without owner, and no task at all: terminal.target as before.
+            self.write_json("audit.json", {"items": [{"id": "84", "task": "x", "pr": "stack#1", "status": "belum"}]})
+            be, r = backends.routed(c, item="84")
+            self.assertEqual((r["source"], be.kind, be.target), ("fixed", backend, "1:2"))
+            self.assertEqual(backends.routed(c)[1]["source"], "fixed")

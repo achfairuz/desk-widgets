@@ -382,6 +382,63 @@ enum SelfTest {
         r = PMRouter.resolve(pinned, origin: nil, pick: nil, sessions: [widget], owner: nil, claude: claude, alive: alive)
         expect(r.source == .fixed && r.backend.target == "w1:p34", "tanpa tugas -> aturan sekarang")
 
+        // Pemilik mati -> PM repo tugas (herdr "<ws>/pm", sesi dengan cwd repo, repos[].pm untuk tmux).
+        var rc = pinned
+        rc.repos = [RepoRef(owner: "o", name: "tickethub-app", label: "app"),
+                    RepoRef(owner: "o", name: "tickethub-stack", label: "stack", path: "/tmp/dw-stack")]
+        rc.defaultRepo = "tickethub-app"
+        let stackRepo = rc.repo("stack")!, appRepo = rc.repo("app")!
+        let stackPM = PaneOrigin(pane: "wY:p1", backend: .herdr, tab: "stack/pm")
+        empty = ["w1:p32"]
+        r = PMRouter.resolve(rc, origin: nil, pick: nil, sessions: [widget], owner: bug, repo: stackRepo,
+                             herdrPMs: ["stack": stackPM], claude: claude, alive: alive)
+        expect(r.source == .repo && r.backend.target == "wY:p1" && (r.note ?? "").contains("PM stack (stack/pm)"),
+               "pemilik mati -> PM repo (stack/pm) + catatan")
+        let cwdPM = PMSession(pane: "%5", backend: .tmux, tab: "pm:0.1", cwd: "/tmp/dw-stack/worktree/x")
+        r = PMRouter.resolve(rc, origin: nil, pick: nil, sessions: [widget, cwdPM], owner: bug, repo: stackRepo,
+                             herdrPMs: nil, claude: claude, alive: alive)
+        expect(r.source == .repo && r.backend.kind == .tmux && r.backend.target == "%5", "PM repo dari cwd sesi (tanpa herdr)")
+        var tm = rc
+        tm.backend = .tmux
+        tm.target = "pm:0.0"
+        tm.repos[1] = RepoRef(owner: "o", name: "tickethub-stack", label: "stack", pm: "pm:0.1")
+        r = PMRouter.resolve(tm, origin: nil, pick: nil, sessions: [], owner: PaneOrigin(pane: "%9", backend: .tmux),
+                             repo: tm.repo("stack"), claude: { _, p in p == "%9" ? false : nil }, alive: { _, _ in nil })
+        expect(r.source == .repo && r.backend.kind == .tmux && r.backend.target == "pm:0.1", "tmux: repos[].pm")
+        // Target mati: tidak pernah dikirim ke sana.
+        dead = ["w1:p34"]
+        r = PMRouter.resolve(rc, origin: nil, pick: nil, sessions: [audit], owner: nil, claude: claude, alive: alive)
+        expect(r.source == .active && r.backend.target == "w1:p40" && (r.note ?? "").contains("w1:p34"),
+               "target mati (follow fixed) -> sesi PM hidup, bukan target")
+        r = PMRouter.resolve(rc, origin: nil, pick: nil, sessions: [], owner: nil,
+                             herdrPMs: ["app": PaneOrigin(pane: "wZ:p1", backend: .herdr, tab: "app/pm")], claude: claude, alive: alive)
+        expect(r.source == .repo && r.backend.target == "wZ:p1" && r.shortLabel == "→ app/pm", "target mati, tanpa sesi -> PM repo default")
+        r = PMRouter.resolve(rc, origin: nil, pick: nil, sessions: [], owner: bug, repo: stackRepo, claude: claude, alive: alive)
+        expect(r.source == .none && !r.isSession && r.backend.send("x", dryRun: true)?.contains("repo stack") == true,
+               "target mati, tanpa PM hidup -> gagal dengan pesan jelas")
+        _ = appRepo
+        dead = []
+        var term = rc
+        term.backend = .terminal
+        term.target = "1:2"
+        r = PMRouter.resolve(term, origin: nil, pick: nil, sessions: [], owner: bug, repo: stackRepo,
+                             claude: { _, _ in false }, alive: { _, _ in nil })
+        expect(r.source == .fixed && r.backend.kind == .terminal && r.backend.send("x", dryRun: true) == nil,
+               "Terminal/iTerm: tidak bisa cek pane -> tetap ke terminal.target")
+        empty = []
+        // Tab "pm" workspace repo = sesi PM; tab programmer tidak.
+        let tabRules = PMRules()
+        expect(tabRules.accepts(["pane": "wY:p1", "backend": "herdr", "workspace": "stack", "tab": "pm"]), "tab pm di workspace stack dihitung")
+        expect(!tabRules.accepts(["pane": "wY:p2", "backend": "herdr", "workspace": "stack", "tab": "prog-1"]), "tab prog-1 tidak dihitung")
+        let pmp = PMRouter.pmPanes([["pane_id": "wY:p1", "tab_id": "wY:t1", "workspace_id": "wY", "label": "stack/pm", "agent": "claude"],
+                                    ["pane_id": "wY:p2", "tab_id": "wY:t2", "workspace_id": "wY", "label": "stack/prog-1", "agent": "claude"],
+                                    ["pane_id": "wZ:p1", "tab_id": "wZ:t1", "workspace_id": "wZ", "label": "app/pm", "agent": NSNull()]],
+                                   tabs: ["wY:t1": "pm", "wY:t2": "prog-1", "wZ:t1": "pm"], workspaces: ["wY": "stack", "wZ": "app"], rules: tabRules)
+        expect(pmp.keys.sorted() == ["stack"] && pmp["stack"]?.pane == "wY:p1", "herdr: pane <ws>/pm berisi Claude")
+        expect(RepoPM.repo(of: ["id": "81", "task": "cache Agoda (#760)"], rc)?.label == "app"
+               && RepoPM.repo(of: ["pr": "stack#12"], rc)?.label == "stack" && RepoPM.repo(of: ["task": "x"], rc) == nil,
+               "repo tugas dari pr / teks (#760 = repo default)")
+
         // Pemilik dibaca dari file tugas: "owner", kalau tidak ada entri history terbaru yang membawa pane.
         let owners = TaskOwners.parse(Data(#"{"items":[{"id":"73","owner":{"pane":"w1:p32","paneBackend":"herdr","tab":"bug"},"history":[{"pane":"w1:p35","tab":"audit"}]},{"id":74,"history":[{"pane":"w1:p35","tab":"audit"},{"pane":"w1:p2","tab":"mobile"},{"kind":"x"}]},{"id":"75"}]}"#.utf8))
         expect(owners["73"] == bug && owners["74"]?.pane == "w1:p2" && owners["75"] == nil, "pemilik dari owner / history")

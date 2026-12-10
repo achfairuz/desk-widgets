@@ -178,8 +178,9 @@ export function createPrompt(ctx) {
     try {
       const r = await api("GET", "/route" + (item ? "?item=" + encodeURIComponent(item) : ""));
       if (item !== draft.item) return;
-      dest.textContent = r.tab || r.target ? "→ " + (r.tab || r.target) : "";
-      dest.title = r.note || "";
+      // source "none": terminal.target is gone and no PM session is alive; sending fails with r.error.
+      dest.textContent = r.error ? "⚠ tanpa sesi PM" : r.tab || r.target ? "→ " + (r.tab || r.target) : "";
+      dest.title = r.error || r.note || "";
     } catch (e) {
       dest.textContent = "";
     }

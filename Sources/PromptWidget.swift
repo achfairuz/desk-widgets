@@ -261,9 +261,17 @@ final class PromptStore: ObservableObject {
     }
 
     /// Bahan rute untuk pesan yang menunggu; rute sungguhan (cek pane) dihitung di latar belakang.
-    private func routeInputs(_ p: Pending) -> (ConfigValue, PaneOrigin?, String?, [PMSession]) {
+    private struct RouteInputs: @unchecked Sendable {
+        let c: ConfigValue, owner: PaneOrigin?, pick: String?, sessions: [PMSession], repo: RepoRef?, rules: PMRules
+        func resolve(_ origin: PaneOrigin?) -> PMRoute {
+            PMSessionStore.resolveLive(c, origin: origin, pick: pick, sessions: sessions, owner: owner, repo: repo, rules: rules)
+        }
+    }
+
+    private func routeInputs(_ p: Pending) -> RouteInputs {
         let t = PMSessionStore.shared.target(item: p.item, editor: p.fromEditor)
-        return (AppConfig.shared.value, t.owner, t.pick, PMSessionStore.shared.sessions)
+        return RouteInputs(c: AppConfig.shared.value, owner: t.owner, pick: t.pick, sessions: PMSessionStore.shared.sessions,
+                           repo: t.repo, rules: PMRules.current)
     }
 
     private func startSend(_ p: Pending) {
@@ -284,9 +292,9 @@ final class PromptStore: ObservableObject {
     private func checkAndSend() {
         guard let pend = pending, !checkInFlight else { return }
         checkInFlight = true
-        let (c, owner, pick, sessions) = routeInputs(pend), fake = fakeInput
+        let inputs = routeInputs(pend), fake = fakeInput
         DispatchQueue.global(qos: .userInitiated).async {
-            let route = PMSessionStore.resolveLive(c, origin: pend.origin, pick: pick, sessions: sessions, owner: owner)
+            let route = inputs.resolve(pend.origin)
             let state = fake ?? Self.readInputState(backend: route.backend)
             Task { @MainActor in
                 self.checkInFlight = false
@@ -354,9 +362,9 @@ final class PromptStore: ObservableObject {
         stopRecheck()
         forceArmed = false
         pending = nil
-        let dry = dryRun, (c, owner, pick, sessions) = routeInputs(cur)
+        let dry = dryRun, inputs = routeInputs(cur)
         DispatchQueue.global(qos: .userInitiated).async {
-            let route = known ?? PMSessionStore.resolveLive(c, origin: cur.origin, pick: pick, sessions: sessions, owner: owner)
+            let route = known ?? inputs.resolve(cur.origin)
             let err = route.backend.send(cur.message, dryRun: dry)
             if dry { Thread.sleep(forTimeInterval: 0.6) }
             Task { @MainActor in
