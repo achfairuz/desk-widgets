@@ -100,11 +100,75 @@ PROCEED_DASHED = """
 ──────────────────────────────────────────────────────────────────
 """
 
+# AskUserQuestion with 4 options: Claude Code sends a permission_prompt notification for it too.
+ASK4 = """
+⏺ Satu keputusan dulu sebelum lanjut.
+────────────────────────────────────────────────────────────────────────────────
+ ☐ Deploy
+
+Ke lingkungan mana build ini di-deploy?
+
+❯ 1. Staging
+     Aman untuk uji
+  2. Production
+     Pengguna sungguhan
+  3. Keduanya
+     Staging dulu, lalu production
+  4. Type something.
+────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel
+"""
+
+# The same pane after the question was answered: a numbered list in the reply is not a dialog.
+ANSWERED = """
+⏺ Sudah: Staging dipilih, deploy berjalan.
+  1. build selesai
+  2. upload selesai
+
+────────────────────────────────────────────────────────────────────────────────
+> 
+────────────────────────────────────────────────────────────────────────────────
+  ? for shortcuts
+"""
+
 UNKNOWN = """
 ⏺ Working on it
   Some free text that no parser knows
   > waiting
 """
+
+
+class ParseDialogTest(unittest.TestCase):
+    """agents.parse_dialog: the answerable PM popup (same rules as Swift PMDialogParser)."""
+
+    def test_ask_user_question_four_options(self):
+        d = agents.parse_dialog(ASK4)
+        self.assertEqual((d["kind"], d["title"], d["question"]), ("question", "Deploy", "Ke lingkungan mana build ini di-deploy?"))
+        self.assertEqual([o["label"] for o in d["options"]], ["Staging", "Production", "Keduanya", "Type something."])
+        self.assertEqual([o["isOther"] for o in d["options"]], [False, False, False, True])
+        self.assertEqual(d["options"][0]["detail"], "Aman untuk uji")
+        self.assertEqual((d["cursor"], d["multiSelect"]), (1, False))
+
+    def test_permission(self):
+        d = agents.parse_dialog(PROCEED)
+        self.assertEqual((d["kind"], d["title"], d["question"]), ("permission", "Bash command", "Do you want to proceed?"))
+        self.assertEqual(d["body"], ["git push origin feat/x", "Push the branch"])
+        self.assertEqual(len(d["options"]), 3)
+        self.assertEqual(agents.parse_dialog(PROCEED_DASHED)["kind"], "permission")
+
+    def test_other_menus_and_multi_select(self):
+        self.assertEqual(agents.parse_dialog(CHOICE)["question"], "Which database should the service use?")
+        self.assertEqual(agents.parse_dialog(EXIT_MENU)["kind"], "question")
+        multi = agents.parse_dialog(ASK4.replace("1. Staging", "1. [ ] Staging").replace("2. Production", "2. [ ] Production"))
+        self.assertTrue(multi["multiSelect"])
+        self.assertEqual(multi["options"][0]["label"], "Staging")
+        self.assertEqual(agents.parse_dialog(ASK4.replace("❯ 1.", "  1.").replace("  3. Keduanya", "❯ 3. Keduanya"))["cursor"], 3)
+
+    def test_no_dialog(self):
+        for s in (ANSWERED, UNKNOWN, "", None):
+            self.assertIsNone(agents.parse_dialog(s))
 
 
 class ClassifyTest(unittest.TestCase):

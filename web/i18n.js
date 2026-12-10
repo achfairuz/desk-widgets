@@ -205,6 +205,10 @@ const en = {
 
   "pm.permission": "PM needs permission",
   "pm.question": "PM needs an answer",
+  "pm.attention": "PM is waiting for you",
+  "pm.unreadable": "The PM pane could not be read, so what it asks is unknown. Answer in the PM terminal.",
+  "pm.multi": "Multiple choice (tick several): answer in the PM terminal",
+  "pm.other": "Something else",
   "pm.allow": "Allow",
   "pm.cancel": "Cancel (Esc)",
   "pm.reply": "Reply",
@@ -459,6 +463,10 @@ const id = {
 
   "pm.permission": "PM butuh izin",
   "pm.question": "PM butuh jawaban",
+  "pm.attention": "PM butuh tanggapan",
+  "pm.unreadable": "Layar pane PM tidak terbaca, jadi isi dialognya tidak diketahui. Jawab di terminal PM.",
+  "pm.multi": "Pilihan ganda (centang beberapa): jawab di terminal PM",
+  "pm.other": "Jawaban lain",
   "pm.allow": "Ya, izinkan",
   "pm.cancel": "Batal (Esc)",
   "pm.reply": "Balas",

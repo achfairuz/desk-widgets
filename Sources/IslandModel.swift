@@ -194,9 +194,9 @@ enum IslandRules {
         guard profile.isDeveloper else { return [] }
         var out: [IslandEvent] = []
         if let d = dialog {
-            let detail = d.kind == .permission ? ([d.title, d.body.first].compactMap { $0 }.joined(separator: " · ")) : d.question
+            let detail = d.kind == .permission && !d.fallback ? ([d.title, d.body.first].compactMap { $0 }.joined(separator: " · ")) : d.question
             out.append(IslandEvent(id: "dialog:\(d.signature)", kind: .pmDialog,
-                                   title: d.kind == .permission ? "PM butuh izin" : "PM butuh jawaban",
+                                   title: d.heading,
                                    detail: detail.isEmpty ? d.question : detail))
         }
         for a in agents where !a.dismissed {

@@ -384,9 +384,8 @@ class Hub(object):
             self.broadcast("pmdialog", {"open": True, "id": did, "type": obj.get("type") or "",
                                         "message": str(obj.get("message") or "")[:500],
                                         "pane": obj.get("pane") or ""})
-            perm = obj.get("type") == "permission_prompt" or "permission" in str(obj.get("message") or "").lower()
-            backends.notify_os("PM needs permission" if perm else "PM needs an answer",
-                               str(obj.get("message") or "")[:200], os_level=self._os_level())
+            # permission_prompt is also sent for a multiple-choice question (AskUserQuestion): neutral title.
+            backends.notify_os("PM is waiting for you", str(obj.get("message") or "")[:200], os_level=self._os_level())
         elif not did:
             if self.known_dialog:
                 self.broadcast("pmdialog", {"open": False, "id": self.known_dialog})
@@ -924,16 +923,27 @@ class Handler(BaseHTTPRequestHandler):
             raise HTTPError(409, "this dialog is no longer open")
         action = b.get("action")
         text = str(b.get("text") or "").strip()
-        if action == "allow":
+        option = None
+        if action == "choose":
+            try:
+                option = int(b.get("option"))
+            except (TypeError, ValueError):
+                raise HTTPError(400, "option number required")
+            if d["multiSelect"] or not any(o["number"] == option and not o["isOther"] for o in d["options"]):
+                raise HTTPError(400, "no such option; answer in the terminal")
+        elif action == "allow":
             if d["kind"] != "permission" or not d["options"]:
                 raise HTTPError(400, "cannot allow from here; answer in the terminal")
         elif action == "reply":
             if not d["canReply"] or not text:
                 raise HTTPError(400, "reply text required")
-        elif action != "cancel":
-            raise HTTPError(400, "action must be allow, cancel or reply")
+        elif action == "cancel":
+            if not d["canCancel"]:
+                raise HTTPError(400, "cannot cancel from here; answer in the terminal")
+        else:
+            raise HTTPError(400, "action must be choose, allow, cancel or reply")
         # Answer the session that asked (its pane), not terminal.target.
-        err, r = backends.answer_dialog(d, action, text)
+        err, r = backends.answer_dialog(d, action, text, option=option)
         if err:
             return self._json({"ok": False, "error": err, "route": r}, 502)
         return self._json({"ok": True, "route": r})

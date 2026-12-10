@@ -308,18 +308,41 @@ class EndpointTest(ServerTest):
                               "message": "Claude needs your permission to use Bash"}))
         st, d, _ = self.request("GET", "/api/dialog")
         dlg = d["dialog"]
-        self.assertEqual(dlg["kind"], "permission")
-        self.assertEqual(dlg["options"], [{"id": "allow", "label": "allow"}])
-        # nothing was sent by just reading it
-        self.assertFalse(os.path.exists(os.path.join(self.home, "prompt-dryrun.log")))
+        # No pane to read: the event alone does not say what is asked (AskUserQuestion sends permission_prompt
+        # too), so the popup is neutral and nothing can be sent from it.
+        self.assertEqual((dlg["kind"], dlg["fallback"], dlg["options"], dlg["answerInTerminal"]),
+                         ("permission", True, [], True))
         st, obj, _ = self.request("POST", "/api/dialog/answer", {"id": "other", "action": "allow"})
         self.assertEqual(st, 409)
-        st, obj, _ = self.request("POST", "/api/dialog/answer", {"id": dlg["id"], "action": "allow"})
+        for action in ("allow", "cancel", "choose"):
+            st, obj, _ = self.request("POST", "/api/dialog/answer", {"id": dlg["id"], "action": action, "option": 1})
+            self.assertEqual(st, 400, action)
+        # nothing was sent
+        self.assertFalse(os.path.exists(os.path.join(self.home, "prompt-dryrun.log")))
+
+    def test_dialog_question_from_the_pane_screen(self):
+        from deskwidgets import core
+        from test_agents import ASK4
+        self.write_json("pm-hook-event.json", {"events": [
+            {"id": "q1", "at": core.now_iso(), "type": "permission_prompt", "message": "Claude needs your permission",
+             "cwd": "/tmp", "pane": "%40", "paneBackend": "tmux", "tab": "bug-2"}]})
+        real_read = core.read_pane_screen
+        core.read_pane_screen = lambda o, c=None: ASK4
+        self.addCleanup(setattr, core, "read_pane_screen", real_read)
+        st, d, _ = self.request("GET", "/api/dialog")
+        dlg = d["dialog"]
+        self.assertEqual((dlg["kind"], dlg["question"], dlg["pane"]), ("question", "Ke lingkungan mana build ini di-deploy?", "%40"))
+        self.assertEqual(len(dlg["options"]), 4)
+        st, obj, _ = self.request("POST", "/api/dialog/answer", {"id": "q1", "action": "allow"})
+        self.assertEqual(st, 400)                                         # not a permission prompt
+        st, obj, _ = self.request("POST", "/api/dialog/answer", {"id": "q1", "action": "choose", "option": 4})
+        self.assertEqual(st, 400)                                         # "Type something" takes text
+        st, obj, _ = self.request("POST", "/api/dialog/answer", {"id": "q1", "action": "choose", "option": 2})
         self.assertEqual(st, 200, obj)
         log = open(os.path.join(self.home, "prompt-dryrun.log"), encoding="utf-8").read()
-        self.assertIn("send-keys -t pm:0.0 Enter", log)
-        st, d, _ = self.request("GET", "/api/dialog")
-        self.assertIsNone(d["dialog"])
+        self.assertEqual(log.count("send-keys -t %40 Down"), 1)
+        self.assertIn("send-keys -t %40 Enter", log)
+        self.assertNotIn("pm:0.0", log)
 
     def test_unknown_endpoint(self):
         st, _, _ = self.request("GET", "/api/nope")

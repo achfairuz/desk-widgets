@@ -118,6 +118,69 @@ class TimerTest(DataDirTest):
         self.assertEqual(self.read_json("timer-command.json")["action"], "reset")
 
 
+class HookScreenTest(DataDirTest):
+    """permission_prompt is also sent for AskUserQuestion: the popup comes from the screen of the pane that asked."""
+
+    def setUp(self):
+        DataDirTest.setUp(self)
+        from test_agents import ANSWERED, ASK4, PROCEED
+        self.ask4, self.proceed, self.answered = ASK4, PROCEED, ANSWERED
+        core._hook_answered.clear()
+        self.write_json("config.json", {"version": 2, "terminal": {"backend": "tmux", "target": "pm:0.0"}})
+        # Session "bug-2" (another pane than the one the widget watches) asks.
+        self.write_json("pm-hook-event.json", {"events": [
+            {"id": "q1", "at": core.now_iso(), "type": "permission_prompt", "message": "Claude needs your permission",
+             "cwd": "/tmp/pm", "pane": "%40", "paneBackend": "tmux", "tab": "bug-2"}]})
+
+    def test_question_from_other_pane(self):
+        seen = []
+        d = core.hook_dialog(True, screen=lambda o: seen.append(o) or self.ask4)
+        self.assertEqual(seen, [{"backend": "tmux", "pane": "%40", "tab": "bug-2"}])
+        self.assertEqual((d["kind"], d["question"], d["fallback"], d["fromScreen"]),
+                         ("question", "Ke lingkungan mana build ini di-deploy?", False, True))
+        self.assertEqual([o["label"] for o in d["options"]], ["Staging", "Production", "Keduanya", "Type something."])
+        self.assertEqual([o["id"] for o in d["options"]], ["opt-1", "opt-2", "opt-3", "opt-4"])
+        self.assertEqual((d["id"], d["pane"], d["tab"], d["canReply"], d["canCancel"], d["answerInTerminal"]),
+                         ("q1", "%40", "bug-2", True, True, False))
+
+    def test_permission_from_screen(self):
+        d = core.hook_dialog(True, screen=lambda o: self.proceed)
+        self.assertEqual((d["kind"], d["title"], d["question"]), ("permission", "Bash command", "Do you want to proceed?"))
+        self.assertEqual(len(d["options"]), 3)
+
+    def test_answered_screen_has_no_popup(self):
+        self.assertIsNone(core.hook_dialog(True, screen=lambda o: self.answered))
+        self.assertEqual(len(core.hook_events()), 1)          # not answered from a popup: the event stays
+
+    def test_unreadable_screen_is_neutral(self):
+        d = core.hook_dialog(True, screen=lambda o: None)
+        self.assertEqual((d["fallback"], d["options"], d["canCancel"], d["answerInTerminal"]), (True, [], False, True))
+        self.assertIsNone(core.hook_dialog(True)["options"] or None)   # dry run: herdr is never run
+
+    def test_answer_question_keys_go_to_origin_and_event_clears_when_gone(self):
+        d = core.hook_dialog(True, screen=lambda o: self.ask4)
+        err, r = backends.answer_dialog(d, "choose", option=3)
+        self.assertIsNone(err)
+        self.assertEqual(r["target"], "%40")
+        log = open(os.path.join(self.home, "prompt-dryrun.log"), encoding="utf-8").read()
+        self.assertEqual(log.count("send-keys -t %40 Down"), 2)
+        self.assertIn("send-keys -t %40 Enter", log)
+        self.assertNotIn("pm:0.0", log)
+        self.assertEqual(len(core.hook_events()), 1)                       # still on screen: kept
+        self.assertIsNotNone(core.hook_dialog(True, screen=lambda o: self.ask4))
+        self.assertIsNone(core.hook_dialog(True, screen=lambda o: self.answered))
+        self.assertEqual(core.hook_events(), [])                           # answered + gone: removed
+
+    def test_reply_types_into_type_something(self):
+        d = core.hook_dialog(True, screen=lambda o: self.ask4)
+        err, _ = backends.answer_dialog(d, "reply", "Staging saja, besok production")
+        self.assertIsNone(err)
+        log = open(os.path.join(self.home, "prompt-dryrun.log"), encoding="utf-8").read()
+        self.assertEqual(log.count("send-keys -t %40 Down"), 3)
+        self.assertIn("send-keys -t %40 -l -- 'Staging saja, besok production'", log)
+        self.assertIn("send-keys -t %40 Enter", log)
+
+
 class HookTest(DataDirTest):
     PERM = {"hook_event_name": "Notification", "message": "Claude needs your permission to use Bash", "cwd": "/tmp/x"}
     IDLE = {"hook_event_name": "Notification", "message": "Claude is waiting for your input", "cwd": "/tmp/x"}

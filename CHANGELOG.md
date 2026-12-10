@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed: a PM question from another pane popped up as "PM minta izin"
+
+- Claude Code sends the `permission_prompt` notification for a multiple-choice question (AskUserQuestion) too. A
+  popup from a hook event now reads the screen of the pane it came from (herdr/tmux, in the background) and shows
+  what is really there: the question with its own options (multi-select, "Type something"), or the permission
+  prompt with its options, answered with keys in that pane. A screen without a dialog means it was answered: no
+  popup. When the pane cannot be read the popup is neutral ("PM butuh tanggapan", only "Buka terminal"); the old
+  "Ya, izinkan" button that pressed Enter blindly (silently picking option 1) is gone.
+- Same in the web UI, `/api/dialog/answer` (new action `choose` with `option`) and mobile `pmQuestion` actions
+  (`opt-<n>` options). `DeskWidgets --render-screenshots <dir> --pm-dialogs` renders the popups.
+
 ### Mobile: PM sessions for the phone
 
 - `GET /api/mobile/pm/sessions`: the PM sessions (tab name, `working` / `blocked` / `idle`, which one gets the next

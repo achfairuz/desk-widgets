@@ -410,21 +410,52 @@ class DataTest(MobileServerTest):
         real_exe = core.herdr_exe
         core.herdr_exe = lambda c=None: None
         self.addCleanup(setattr, core, "herdr_exe", real_exe)
+        # The pane's screen cannot be read (dry run): no options, answered in the terminal (never a blind Enter).
         a = self.m("GET", "/home")[1]["actions"][0]
         self.assertEqual((a["kind"], a["title"]), ("pmQuestion", "Claude needs your permission to use Bash"))
         self.assertEqual(a["pane"], "%7")
         self.assertTrue(a["id"].startswith("dlg-"))
-        self.assertEqual([o["id"] for o in a["options"]], ["allow", "cancel"])
+        self.assertEqual(a["options"], [])
+        self.assertTrue(a["subtitle"].startswith("Jawab di terminal"))
+        self.assertEqual(self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "allow"})[0], 400)
+        self.assertEqual(self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "cancel"})[0], 400)
+        # The screen shows the permission prompt: its own options.
+        screen = {"text": PROCEED}
+        real_read = core.read_pane_screen
+        core.read_pane_screen = lambda o, c=None: screen["text"]
+        self.addCleanup(setattr, core, "read_pane_screen", real_read)
+        a = self.m("GET", "/home")[1]["actions"][0]
+        self.assertEqual([o["id"] for o in a["options"]], ["opt-1", "opt-2", "opt-3", "cancel"])
+        self.assertEqual(a["options"][0]["label"], "Yes")
+        self.assertTrue(a["subtitle"].startswith("Izin · Bash command"))
         self.assertFalse(a["canReply"])
         st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"text": "teks"})
         self.assertEqual(st, 400)
+        self.assertEqual(self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "opt-9"})[0], 400)
         st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "allow"})
         self.assertEqual((st, r["sent"], r["pane"]), (200, "allow", "%7"))
         self.assertIn("send-keys -t %7 Enter", self.dry_log())              # the pane that asked
         self.assertNotIn("herdr", self.dry_log())                           # on its own backend (tmux)
+        screen["text"] = "⏺ Pushed.\n> \n"                                 # answered: the dialog is gone
         self.assertEqual(self.m("GET", "/home")[1]["actions"], [])
         st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "allow"})
         self.assertEqual((st, r["error"]), (409, "gone"))
+
+    def test_pm_question_action_from_screen(self):
+        from test_agents import ASK4
+        self.hook_question("Claude needs your permission", "permission_prompt")
+        real_read = core.read_pane_screen
+        core.read_pane_screen = lambda o, c=None: ASK4
+        self.addCleanup(setattr, core, "read_pane_screen", real_read)
+        a = self.m("GET", "/home")[1]["actions"][0]
+        self.assertEqual(a["title"], "Ke lingkungan mana build ini di-deploy?")
+        self.assertEqual([o["label"] for o in a["options"]], ["Staging", "Production", "Keduanya", "Batalkan"])
+        self.assertEqual(a["options"][1]["description"], "Pengguna sungguhan")
+        self.assertTrue(a["canReply"])
+        st, r = self.m("POST", "/actions/%s/answer" % a["id"], {"optionId": "opt-2"})
+        self.assertEqual((st, r["sent"], r["pane"]), (200, "choose", "%7"))
+        self.assertEqual(self.dry_log().count("send-keys -t %7 Down"), 1)
+        self.assertIn("send-keys -t %7 Enter", self.dry_log())
 
     def test_timer(self):
         st, t = self.m("POST", "/timer", {"action": "start", "minutes": 15, "label": "Fokus"})

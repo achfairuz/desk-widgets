@@ -251,9 +251,13 @@ class RoutingServerTest(ServerTest):
         # Popup from another session: the answer goes to that pane.
         core.hook(json.dumps({"hook_event_name": "Notification", "message": "Claude needs your permission to use Bash",
                               "session_id": "b"}), env=herdr_env("w1:p40"))
+        from test_agents import PROCEED
+        real_read = core.read_pane_screen
+        core.read_pane_screen = lambda o, c=None: PROCEED if o["pane"] == "w1:p40" else None
+        self.addCleanup(setattr, core, "read_pane_screen", real_read)
         st, body, _ = self.request("GET", "/api/dialog")
         d = body["dialog"]
-        self.assertEqual((d["pane"], d["tab"]), ("w1:p40", "audit"))
+        self.assertEqual((d["pane"], d["tab"], d["kind"]), ("w1:p40", "audit", "permission"))
         st, body, _ = self.request("POST", "/api/dialog/answer", {"id": d["id"], "action": "allow"})
         self.assertEqual(st, 200)
         self.assertEqual(body["route"]["target"], "w1:p40")
