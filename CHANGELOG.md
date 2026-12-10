@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Mobile: what each PM session is working on
+
+- `GET /api/mobile/pm/sessions` items gain `title` (the session's job, from the herdr terminal title without the
+  status icon; `""` when unknown) and `since` (ISO time the current `working` / `blocked` status started, `null`
+  when idle), so the app can show "PM yang lagi jalan" on Beranda. Existing fields are unchanged.
+
 ### Fixed: a PM question from another pane popped up as "PM minta izin"
 
 - Claude Code sends the `permission_prompt` notification for a multiple-choice question (AskUserQuestion) too. A

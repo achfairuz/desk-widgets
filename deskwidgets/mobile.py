@@ -28,6 +28,7 @@ import secrets
 import socket
 import threading
 import time
+import unicodedata
 import uuid
 from urllib.parse import quote
 
@@ -383,7 +384,10 @@ def relay_status(c=None):
 RUNNER = None               # tests: a fake `backends.run`
 _agents_lock = threading.Lock()
 _agents_cache = {"ts": 0.0, "items": [], "panes": None}    # panes: every pane id herdr listed, None = unknown
-_since = {}                 # pane → (status, since timestamp)
+_since = {}                 # pane → (status, since timestamp): when the pane's current status was first seen
+_titles = {}                # pane → the job title of the agent in it (terminal title, "" when none)
+CLOCK = time.time           # tests: a fake clock
+TITLE_MAX = 80
 STATUSES = ("working", "blocked", "done", "idle")
 
 
@@ -397,7 +401,7 @@ def _source(c=None):
 
 def agents_list(c=None, max_age=3.0):
     """Every pane that runs an agent: [{"name", "workspace", "pane", "status", "detail", "minutes"}]."""
-    now = time.time()
+    now = CLOCK()
     with _agents_lock:
         if now - _agents_cache["ts"] < max_age:
             return [dict(a) for a in _agents_cache["items"]]
@@ -433,11 +437,14 @@ def agents_list(c=None, max_age=3.0):
                     name = "%s %s" % (name, pid)
                 used.add(name)
                 ws = p.get("workspace_id") or ""
+                _titles[pid] = _job_title(p.get("terminal_title_stripped") or p.get("terminal_title"),
+                                          (names.get(pid), p.get("agent"), "claude"))
                 items.append({"name": name, "workspace": wss.get(ws, ws), "pane": pid, "status": status,
                               "detail": str(p.get("terminal_title_stripped") or p.get("label") or ""),
                               "minutes": int((now - prev[1]) // 60)})
             for pid in [k for k in _since if k not in set(i["pane"] for i in items)]:
                 _since.pop(pid, None)
+                _titles.pop(pid, None)
         _agents_cache.update({"ts": now, "items": items, "panes": pane_ids})
         return [dict(a) for a in items]
 
@@ -446,6 +453,28 @@ def reset_cache():
     with _agents_lock:
         _agents_cache.update({"ts": 0.0, "items": [], "panes": None})
         _since.clear()
+        _titles.clear()
+
+
+def _job_title(raw, names=()):
+    """What the agent in a pane is working on, from its terminal title: leading status icons (spinner, "✳", "◐")
+    dropped, at most TITLE_MAX characters; "" when there is none or it is only the agent's own name."""
+    t = str(raw or "").strip()
+    i = 0
+    while i < len(t) and (t[i].isspace() or t[i] in "·•" or unicodedata.category(t[i]).startswith("S")):
+        i += 1
+    t = " ".join(t[i:].split())
+    if not t or t.lower() in set(str(n).strip().lower() for n in names if n):
+        return ""
+    return t if len(t) <= TITLE_MAX else t[:TITLE_MAX - 1].rstrip() + "…"
+
+
+def _since_iso(pane, status):
+    """ISO time since which `pane` has had `status` (as first seen by agents_list), None when unknown."""
+    s = _since.get(pane)
+    if not s or s[0] != status:
+        return None
+    return datetime.datetime.fromtimestamp(s[1]).astimezone().replace(microsecond=0).isoformat()
 
 
 def agent_screen(name, lines=40, c=None):
@@ -610,14 +639,22 @@ def _pm_panes(c):
 
 def pm_sessions(c=None):
     """GET /api/mobile/pm/sessions: the PM sessions (pm-sessions.json, PM rules applied), newest first, with the
-    state of the agent in each pane."""
+    state of the agent in each pane: `status` working | blocked | idle, `title` what the session works on (its
+    terminal title, "" when unknown), `since` when that working/blocked status started (None when idle/unknown;
+    first seen by this server, so a change while nobody asked is dated when it was noticed)."""
     c = c if c is not None else core.load_config()
     live, active = _pm_panes(c)
     by_pane = {a["pane"]: a["status"] for a in agents_list(c)}
-    return {"items": [{"pane": s["pane"], "label": core.session_label(s), "tab": s.get("tab") or "",
-                       "workspace": s.get("workspace") or "",
-                       "status": by_pane[s["pane"]] if by_pane.get(s["pane"]) in ("working", "blocked") else "idle",
-                       "active": s["pane"] == active, "lastAt": s.get("at")} for s in live]}
+    with _agents_lock:
+        titles = dict(_titles)
+        out = []
+        for s in live:
+            st = by_pane[s["pane"]] if by_pane.get(s["pane"]) in ("working", "blocked") else "idle"
+            out.append({"pane": s["pane"], "label": core.session_label(s), "tab": s.get("tab") or "",
+                        "workspace": s.get("workspace") or "", "status": st, "active": s["pane"] == active,
+                        "lastAt": s.get("at"), "title": titles.get(s["pane"], ""),
+                        "since": _since_iso(s["pane"], st) if st != "idle" else None})
+    return {"items": out}
 
 
 def pm_send(text, via="text", target=None, device=None, c=None, item=None):

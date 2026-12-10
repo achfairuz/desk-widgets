@@ -368,9 +368,9 @@ class DataTest(MobileServerTest):
         self.assertEqual(st, 200)
         self.assertEqual(r["items"], [
             {"pane": "%1", "label": "widget", "tab": "widget", "workspace": "", "status": "idle", "active": True,
-             "lastAt": "2026-12-08T10:00:00+07:00"},
+             "lastAt": "2026-12-08T10:00:00+07:00", "title": "", "since": None},
             {"pane": "%2", "label": "bug", "tab": "bug", "workspace": "", "status": "idle", "active": False,
-             "lastAt": "2026-12-08T09:00:00+07:00"}])
+             "lastAt": "2026-12-08T09:00:00+07:00", "title": "", "since": None}])
         # terminal.follow = fixed: `active` is where pm/send really goes
         c = core.load_config()
         c["terminal"].update({"follow": "fixed", "target": "%2"})
@@ -568,6 +568,50 @@ class AgentsTest(MobileServerTest):
         self.assertEqual((items[0]["label"], items[0]["workspace"]), ("t1", "pm"))
         self.assertTrue(self.m("GET", "/pm/messages?pane=w1:p1")[1]["pmWorking"])
         self.assertFalse(self.m("GET", "/pm/messages?pane=w1:p2")[1]["pmWorking"])
+
+    def test_pm_sessions_title_and_since(self):
+        clock = [1_800_000_000.0]
+        mobile.CLOCK = lambda: clock[0]
+        self.addCleanup(setattr, mobile, "CLOCK", time.time)
+        p1 = dict(pane("w1:p1", "working", ws="w1"), terminal_title_stripped="◐ Data pemesan, bagasi, dan QRIS")
+        p2 = dict(pane("w1:p2", "idle", ws="w1"), terminal_title_stripped="✳ claude")          # only the agent name
+        p3 = dict(pane("w1:p3", "blocked", ws="w1"), terminal_title_stripped="⠋ " + "x" * 100)
+        p4 = dict(pane("w1:p7", "working", ws="w1"), terminal_title_stripped="prog-7")         # herdr agent name
+        self.h.panes += [p1, p2, p3, p4, {"pane_id": "w1:p4"}]
+        mobile.reset_cache()
+        self.write_json("pm-sessions.json", {"sessions": [
+            {"pane": p, "backend": "herdr", "tab": "t" + p[-1], "workspace": "pm", "at": core.now_iso()}
+            for p in ("w1:p1", "w1:p2", "w1:p3", "w1:p7", "w1:p4")]})
+
+        def sessions():
+            return {x["pane"]: x for x in self.m("GET", "/pm/sessions")[1]["items"]}
+        iso = lambda ts: datetime.datetime.fromtimestamp(ts).astimezone().isoformat()
+        s = sessions()
+        self.assertEqual(s["w1:p1"]["title"], "Data pemesan, bagasi, dan QRIS")
+        self.assertEqual((s["w1:p2"]["title"], s["w1:p7"]["title"], s["w1:p4"]["title"]), ("", "", ""))
+        self.assertEqual(len(s["w1:p3"]["title"]), 80)
+        self.assertTrue(s["w1:p3"]["title"].startswith("xxx") and s["w1:p3"]["title"].endswith("…"))
+        self.assertEqual((s["w1:p1"]["since"], s["w1:p3"]["since"]), (iso(clock[0]), iso(clock[0])))
+        self.assertEqual((s["w1:p2"]["since"], s["w1:p4"]["since"]), (None, None))
+        # old fields keep their meaning
+        self.assertEqual((s["w1:p1"]["status"], s["w1:p1"]["label"], s["w1:p1"]["workspace"], s["w1:p1"]["active"]),
+                         ("working", "t1", "pm", True))
+        self.assertEqual(set(s["w1:p1"]), {"pane", "label", "tab", "workspace", "status", "active", "lastAt",
+                                           "title", "since"})
+        start = clock[0]
+        # same status later: `since` stays; a status change restarts it; idle has none
+        clock[0] += 600
+        self.assertEqual(sessions()["w1:p1"]["since"], iso(start))
+        p1["agent_status"], p3["agent_status"] = "blocked", "idle"
+        p1["terminal_title_stripped"] = "✳ Data pemesan"
+        clock[0] += 60
+        s = sessions()
+        self.assertEqual((s["w1:p1"]["status"], s["w1:p1"]["since"], s["w1:p1"]["title"]),
+                         ("blocked", iso(clock[0]), "Data pemesan"))
+        self.assertEqual((s["w1:p3"]["status"], s["w1:p3"]["since"]), ("idle", None))
+        p1["agent_status"] = "working"
+        clock[0] += 60
+        self.assertEqual(sessions()["w1:p1"]["since"], iso(clock[0]))
 
     def test_permission_action_is_listed(self):
         a = next(x for x in self.m("GET", "/home")[1]["actions"] if x["kind"] == "agentPermission")
