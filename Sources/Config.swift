@@ -32,7 +32,13 @@ struct RepoRef: Equatable, Sendable {
     let owner: String
     let name: String
     let label: String
+    /// Sesi PM repo ini (opsional, lihat PMSessions.swift RepoPM): `pm` = pane/target PM-nya (herdr/tmux),
+    /// `path` = folder lokal repo (sesi PM dengan cwd di dalamnya), `workspace` = workspace herdr (bawaan: label).
+    var pm: String = ""
+    var path: String = ""
+    var workspace: String = ""
     var full: String { "\(owner)/\(name)" }
+    var pmWorkspace: String { (workspace.isEmpty ? label : workspace).lowercased() }
 }
 
 struct PromptTemplate: Equatable, Sendable {
@@ -241,7 +247,8 @@ final class AppConfig: @unchecked Sendable {
                 let parts = n.split(separator: "/", maxSplits: 1).map(String.init)
                 owner = parts[0]; n = parts[1]
             }
-            return RepoRef(owner: owner, name: n, label: str(r["label"]) ?? n)
+            return RepoRef(owner: owner, name: n, label: str(r["label"]) ?? n, pm: str(r["pm"]) ?? "",
+                           path: str(r["path"]).map { PMRules.real($0) } ?? "", workspace: str(r["workspace"]) ?? "")
         }
         // Migrasi lama: UserDefaults `audit.repoURL` (https://github.com/<org>/<repo>) bila config tanpa repo.
         if repos.isEmpty, legacy, let old = str(defaults.string(forKey: "audit.repoURL")),

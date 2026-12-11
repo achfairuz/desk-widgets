@@ -404,6 +404,32 @@ def clipboard_command(text, plat=None, env=None):
     return None
 
 
+class NoRouteBackend(Backend):
+    """core.route() found no live PM session (terminal.target is a pane that is gone): every send fails with the
+    reason instead of typing into a dead pane."""
+    kind = "none"
+
+    def __init__(self, error, conf=None):
+        Backend.__init__(self, "", conf)
+        self.error = error
+
+    @property
+    def label(self):
+        return "tanpa sesi PM"
+
+    def problem(self):
+        return self.error
+
+    def send_commands(self, text):
+        return []
+
+    def send_keys(self, keys):
+        return self.error
+
+    def send_literal(self, text):
+        return self.error
+
+
 class ClipboardBackend(Backend):
     kind = "clipboard"
     can_read = False
@@ -447,6 +473,8 @@ def for_route(r, c=None):
     """Backend for a core.route() result: the routed pane on its own backend (herdr/tmux), else the config one."""
     c = c if c is not None else core.load_config()
     t = c.get("terminal") if isinstance(c.get("terminal"), dict) else {}
+    if r and r.get("source") == "none":
+        return NoRouteBackend(r.get("error") or "tidak ada sesi PM yang hidup", t)
     if not r or r.get("source") in ("fixed", "config"):
         return from_config(c)
     if r.get("backend") == "tmux":
@@ -458,7 +486,9 @@ def routed(c=None, origin=None, pick=None, item=None, profile=None):
     """(backend, route) for text going to a PM session; see core.route(). `item`: the task the text is about
     (it goes to the pane that owns the task); `profile`: whose task list that id belongs to."""
     c = c if c is not None else core.load_config()
-    r = core.route(c, origin=origin, pick=pick, owner=core.item_owner(item, profile))
+    owner = core.item_owner(item, profile)
+    repo = core.item_repo(item, profile, c) if item else None
+    r = core.route(c, origin=origin, pick=pick, owner=owner, repo=repo)
     return for_route(r, c), r
 
 
@@ -477,7 +507,7 @@ def send_prompt(c, text, item=None, images=(), parent=None, pick=None, profile=N
     err = be.send(msg)
     status = "gagal" if err else ("dry-run" if dry_run() else "terkirim")
     entry = core.history_add(item, text.strip(), status, err, images, parent,
-                             pane=r["target"] if r["source"] not in ("fixed", "config") else None,
+                             pane=r["target"] if r["source"] not in ("fixed", "config", "none") else None,
                              pane_backend=r["backend"], tab=r.get("tab"))
     return err, entry, be, r
 

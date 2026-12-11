@@ -365,7 +365,9 @@ mkdir -p ~/.claude/skills/deskwidgets && cp skills/deskwidgets/SKILL.md ~/.claud
   it the active PM session ([Several PM sessions](#several-pm-sessions)).
 
 Only PM sessions may raise popups. A herdr pane counts when its workspace is one of `pm.workspaces` (default
-`["pm"]`, `[]` = any); a pane in another workspace never counts. When the workspace is unknown (tmux, `[]`), the
+`["pm"]`, `[]` = any), or when it is the PM tab of a repo workspace: a tab labelled as in `pm.tabs` (default
+`["pm"]`) or a pane labelled `<workspace>/pm` (`stack/pm`, `app/pm`). Other panes of those workspaces (`prog-1`,
+`github`) never count. When the workspace is unknown (tmux, `[]`), the
 session needs `DESKWIDGETS_ROLE=pm`, a working directory that is **exactly** one of `pm.cwd` (not a folder below it),
 or `pm.acceptAllSessions`.
 Rejected events are logged to `hook.log` in the data folder. The hook prints nothing and always exits 0, so it cannot
@@ -437,6 +439,8 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `prompt.templates` | a few defaults | Quick-action chips `{label, text}` |
 | `repos`, `default`, `org` | none | PR chips; each repo `{owner, name, label}` |
 | `pm.workspaces`, `pm.cwd`, `pm.acceptAllSessions`, `pm.hookPopups` | `["pm"]`, `[]`, `false`, `auto` | Which sessions are PM sessions and may raise popups via hooks |
+| `pm.tabs` | `["pm"]` | herdr tab label (or pane label `<ws>/<tab>`) of the PM session of a repo workspace; `[]` = off |
+| `repos[].pm`, `repos[].path`, `repos[].workspace` | -, -, label | Where the PM of that repo runs (pane/target, local folder, herdr workspace): used when a task's owner is gone |
 | `agents.enabled`, `agents.interval`, `agents.kinds`, `agents.notify` | `true`, `5`, `["trust", "permission"]`, `true` | ["Agent needs you"](#agents-waiting-for-you): on/off, seconds between checks, dialog kinds (`trust`, `permission`, `choice`, `other`), system notification |
 | `conflicts.enabled`, `conflicts.interval`, `conflicts.notify`, `conflicts.ghPath` | `true`, `300`, `true`, auto | [PR conflict badge](#pr-conflicts): on/off, seconds between checks (minimum 60), system notification for a new conflict, path to `gh` |
 | `calendar.name` | `Audit UI` | macOS Calendar used for task blocks |
@@ -475,7 +479,18 @@ so an answer always goes back to the session that asked:
   it (`owner` in `audit.json`; older tasks use the newest history entry with a pane). This covers the Prompt widget
   with a task selected, replies in popups and PM messages about a task, and the web UI, and wins over
   `terminal.follow`. The widgets show the destination tab (`→ bug`) before you send. If that pane no longer holds a
-  Claude session, the rules below apply. Picking another session in the widget's menu overrides the owner for one send.
+  Claude session, the text goes to the **PM of the task's repo** (note: "dikirim ke PM stack (stack/pm)"); without
+  one, the rules below apply. Picking another session in the widget's menu overrides the owner for one send.
+- **The task's repo** comes from its `repo` field, else the PR references in `pr` and in the task text
+  (`stack#760`; a bare `#760` means the `default` repo). Its PM is, in this order: `repos[].pm` (a pane of the
+  configured herdr/tmux backend, e.g. `"pm": "pm:0.1"` for tmux), a recorded PM session whose working directory is
+  inside `repos[].path`, a PM session in the PM tab of the repo's herdr workspace, a live herdr pane `<ws>/pm` running
+  Claude. The workspace is `repos[].workspace`, default the repo label. Example:
+  `{"name": "tickethub-stack", "label": "stack", "path": "~/src/tickethub-stack", "pm": "pm:0.1"}`.
+- **A dead `terminal.target` is never used.** When it is a herdr/tmux pane that no longer exists, text goes to a live
+  PM session (even with `follow fixed`), else the PM of the task's repo or of the default repo; with none, the send
+  fails with "tidak ada sesi PM yang hidup untuk repo …" and is not marked sent. Backends that cannot check a pane
+  (Terminal/iTerm, clipboard) keep sending to `terminal.target`, with a note when the owner was gone.
 - Answering a PM popup, a choice button or a PM message sends the text to the origin pane, not to
   `terminal.target`. If that pane has been closed, text goes to the active session instead and the widget says so;
   key presses (Enter, arrows, Esc) are never redirected to another session.
