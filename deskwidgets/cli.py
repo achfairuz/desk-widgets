@@ -15,7 +15,7 @@ USAGE = """Pakai:
   deskctl audit add "<area>" "<tugas>" <prioritas> <estimasi> [catatan]
                                           tambah tugas baru (id berikutnya, status belum, createdAt
                                           sekarang); prioritas Tinggi|Sedang|Rendah, estimasi menit
-                                          (90, 90m, 2j, 1j30)
+                                          (90, 90m, 2j, 1j30); audit.json dibuat kalau belum ada
   deskctl audit start <id>                status berjalan + timer + acara kalender
   deskctl audit waitpr <id> [catatan]     status menunggu-pr: kode selesai tapi PR BELUM dibuka (beda dengan
                                           review = PR sudah terbuka); timer di-reset, acara kalender diakhiri
@@ -343,6 +343,12 @@ def _config(o, sub, args):
         if app:
             t["app"] = app
         c["terminal"] = t
+        if args[0] == "tmux" and core.platform_name() != "windows":
+            from . import backends
+            exe = backends.TmuxBackend(t.get("target", ""), t).exe
+            if not (os.access(exe, os.X_OK) if "/" in exe else shutil.which(exe)):
+                o.eprint("peringatan: tmux tidak ditemukan; pasang dulu (macOS: brew install tmux, Linux: sudo apt "
+                         "install tmux) atau atur terminal.tmuxPath. Tanpa tmux: deskctl config set-backend clipboard")
     elif sub in ("enable-widget", "disable-widget") and args:
         prof = core.profile_name(c)
         avail = core.profile_available(prof)
@@ -533,8 +539,6 @@ def _audit_run(o, args):
     elif sub == "add":
         if not (4 <= n <= 5 and a[0] and a[1]):
             usage_exit(o, "pakai: deskctl audit add \"<area>\" \"<tugas>\" <Tinggi|Sedang|Rendah> <estimasi menit> [catatan]")
-        if not os.path.isfile(core.audit_path()) and core.tasks_file(core.TASKS_PROFILE) == "audit.json":
-            usage_exit(o, "deskctl: audit.json belum ada (pakai: deskctl audit init <file.json>)")
         o.result(core.audit_add(a[0], a[1], a[2], a[3], a[4] if n > 4 else ""))
     elif sub == "start":
         if n != 1:
@@ -1076,8 +1080,8 @@ def run(argv, o):
     elif cmd == "sessions":
         _sessions(o, args)
     elif cmd == "note":
-        if not args:
-            usage_exit(o, "pakai: deskctl note \"<teks>\"")
+        if not args or args[0] in ("-h", "--help"):
+            usage_exit(o, "pakai: deskctl note \"<teks>\"", 0 if args else 2)
         o.result(core.note_append(" ".join(args)))
     elif cmd == "links":
         _links(o, args)

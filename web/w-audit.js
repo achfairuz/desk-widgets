@@ -258,7 +258,7 @@ export function createAudit(ctx) {
     if (!a.exists) {
       progress.textContent = "";
       replace(filterBar);
-      replace(list, h("li", empty(t("audit.empty"), h("p.muted", t("audit.emptyHint")), h("code", "deskctl audit init <file.json>"))));
+      replace(list, h("li", empty(t("audit.empty"), h("p.muted", t("audit.emptyHint")), h("code", "deskctl audit add \"<area>\" \"<task>\" Sedang 30"))));
       replace(addArea);
       return;
     }

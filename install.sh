@@ -7,7 +7,8 @@
 #   Windows: use install.ps1.
 #
 #   ./install.sh                 interactive
-#   ./install.sh --yes           non-interactive, defaults (no hooks unless --hooks)
+#   ./install.sh --yes           non-interactive, defaults (no hooks unless --hooks); replaces an existing app
+#   ./install.sh --cli-only --hooks   macOS with the app from the zip/dmg already installed, or Linux
 # Options:
 #   --app-dir <dir>      macOS: where to put DeskWidgets.app (default /Applications, or ~/Applications)
 #   --bin-dir <dir>      where to link deskctl (default ~/.local/bin)
@@ -37,12 +38,18 @@ while [[ $# -gt 0 ]]; do
     --no-build) BUILD=0 ;;
     --no-launch) LAUNCH=0 ;;
     --cli-only) CLI_ONLY=1 ;;
-    -h|--help) sed -n '2,21p' "$0"; exit 0 ;;
+    -h|--help) sed -n '2,22p' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
-[[ -t 0 ]] || YES=1
+# No terminal (piped, CI, an agent): take the defaults, but never open the app or replace an installed one
+# unless --yes was given explicitly.
+EXPLICIT_YES=$YES
+if [[ ! -t 0 && $YES == 0 ]]; then
+  YES=1; LAUNCH=0
+  echo "note: no terminal on stdin; using defaults (pass --yes to also replace an installed app and open it)"
+fi
 
 say() { printf '\033[1m==>\033[0m %s\n' "$*"; }
 ask() { # ask "<question>" "<default>" -> REPLY
@@ -77,6 +84,12 @@ command -v python3 >/dev/null || {
   else echo "python3 (3.9 or newer) is required, e.g. sudo apt install python3" >&2; fi
   exit 1
 }
+if ! python3 -c pass >/dev/null 2>&1; then
+  # On macOS /usr/bin/python3 is only a stub until the Command Line Tools are installed.
+  if [[ "$OS" == macos ]]; then echo "python3 does not run yet: install the Xcode Command Line Tools with  xcode-select --install  and run this installer again" >&2
+  else echo "python3 is installed but does not run: $(python3 -V 2>&1 | head -1)" >&2; fi
+  exit 1
+fi
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' || { echo "Python 3.9 or newer is required (found $(python3 -V 2>&1))" >&2; exit 1; }
 if [[ $CLI_ONLY == 0 ]]; then
   ver="$(sw_vers -productVersion 2>/dev/null || echo 0)"
@@ -89,6 +102,26 @@ if [[ $CLI_ONLY == 0 ]]; then
   if [[ -z "$APP_DIR" ]]; then
     if [[ -w /Applications ]]; then APP_DIR=/Applications; else APP_DIR="$HOME/Applications"; fi
   fi
+  # Never replace an installed (maybe running) app without saying so.
+  if [[ -d "$APP_DIR/DeskWidgets.app" ]]; then
+    running=""
+    for pid in $(pgrep -x DeskWidgets 2>/dev/null || true); do
+      exe="$(ps -o comm= -p "$pid" 2>/dev/null || true)"
+      [[ "$exe" == "$APP_DIR/DeskWidgets.app/"* ]] && running=" (running now; it will be quit)"
+    done
+    echo "    $APP_DIR/DeskWidgets.app already exists$running."
+    if [[ ! -t 0 && $EXPLICIT_YES == 0 ]]; then
+      echo "    Keeping it (no terminal). Use --yes to replace it, or --cli-only to skip the app." >&2
+      CLI_ONLY=1
+    elif [[ $EXPLICIT_YES == 1 ]]; then
+      echo "    Replacing it with a build of this checkout (--yes)."
+    elif ! yesno "    Replace it with a build of this checkout?" n; then
+      echo "    Keeping the installed app; installing the CLI parts only."
+      CLI_ONLY=1
+    fi
+  fi
+fi
+if [[ $CLI_ONLY == 0 ]]; then
   if [[ $BUILD == 1 ]]; then
     say "Building DeskWidgets.app"
     DESKWIDGETS_APP_DIR="$APP_DIR" ./build.sh
@@ -227,8 +260,8 @@ else
     CLI     : $DESKCTL   (try: deskctl config show)
     Data    : $DATA
     Skill   : $SKILL_DIR/SKILL.md
-    Next    : - get the desktop app (AppImage / .deb / .dmg) from
-                https://github.com/achfairuz/desk-widgets/releases/latest
+    Next    : - get the app from https://github.com/achfairuz/desk-widgets/releases/latest
+                (macOS: DeskWidgets-macOS.zip or the .dmg; Linux: AppImage or .deb), unless it is installed
               - add examples/CLAUDE.md.snippet to the CLAUDE.md of your PM project
               - start your PM session with DESKWIDGETS_ROLE=pm (or set pm.cwd) so only PM pops up dialogs
 EOF

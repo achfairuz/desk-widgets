@@ -259,6 +259,18 @@ class CLITest(DataDirTest):
         self.assertEqual(rc, 1)
         self.assertIn("deskctl: tugas id '77' tidak ada di audit.json", err)
 
+    def test_audit_add_without_audit_json(self):
+        # fresh install: no audit.json yet; list shows an empty board and add creates the file
+        rc, out, err = self.run_cli("audit", "list")
+        self.assertEqual(rc, 0, err)
+        rc, out, err = self.run_cli("audit", "add", "app", "Tugas pertama", "Sedang", "30")
+        self.assertEqual(rc, 0, err)
+        self.assertIn("audit #1 ditambahkan: Tugas pertama", out)
+        d = self.read_json("audit.json")
+        self.assertEqual([i["task"] for i in d["items"]], ["Tugas pertama"])
+        rc, out, err = self.run_cli("audit", "start", "9")
+        self.assertEqual(rc, 1)
+
     def test_profiles(self):
         self.init_audit()
         c = core.load_config()
