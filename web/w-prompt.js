@@ -1,6 +1,7 @@
 // Prompt widget: send an instruction (with up to 4 images) to the PM terminal, plus history and PM replies.
 import { h, replace, nextId } from "./dom.js";
-import { t, tv, fmtDateTime } from "./i18n.js";
+import { t, tv, fmtDateTime, locale } from "./i18n.js";
+import { groupByDate, groupLabel } from "./chip-groups.js";
 import { api, imageUrl } from "./api.js";
 import { card, empty, button } from "./ui.js";
 
@@ -200,15 +201,20 @@ export function createPrompt(ctx) {
       const extra = all.find((it) => String(it.id) === draft.item);
       shown.unshift(extra || { id: draft.item, task: "" });
     }
+    // Grouped by day, newest first (same rules as the macOS widget: web/chip-groups.js).
+    const words = { today: t("prompt.today"), yesterday: t("prompt.yesterday"), none: t("prompt.undated") };
     replace(
       items,
       button(t("prompt.general"), () => selectItem(""), "chip chip-btn", { "aria-pressed": String(!draft.item) }),
-      shown.map((it) =>
-        button([h("span.chip-id", "#" + it.id), it.task ? " " + it.task : ""], () => selectItem(String(it.id)), "chip chip-btn chip-task", {
-          "aria-pressed": String(draft.item === String(it.id)),
-          title: [it.task, tv("status", it.status || "")].filter(Boolean).join(" · "),
-        })
-      )
+      groupByDate(shown).map((g) => [
+        h("span.chip-day", { "data-day": g.key }, groupLabel(g, words, locale())),
+        g.items.map((it) =>
+          button([h("span.chip-id", "#" + it.id), it.task ? " " + it.task : ""], () => selectItem(String(it.id)), "chip chip-btn chip-task", {
+            "aria-pressed": String(draft.item === String(it.id)),
+            title: [it.task, tv("status", it.status || "")].filter(Boolean).join(" · "),
+          })
+        ),
+      ])
     );
   }
 

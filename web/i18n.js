@@ -171,6 +171,9 @@ const en = {
 
   "prompt.item": "Task",
   "prompt.general": "General",
+  "prompt.today": "Today",
+  "prompt.yesterday": "Yesterday",
+  "prompt.undated": "Other",
   "prompt.templates": "Templates",
   "prompt.text": "Instruction for the PM",
   "prompt.placeholder": "Write an instruction for the PM… (Ctrl/⌘+Enter to send)",
@@ -429,6 +432,9 @@ const id = {
 
   "prompt.item": "Tugas",
   "prompt.general": "Umum",
+  "prompt.today": "Hari ini",
+  "prompt.yesterday": "Kemarin",
+  "prompt.undated": "Lainnya",
   "prompt.templates": "Template",
   "prompt.text": "Instruksi untuk PM",
   "prompt.placeholder": "Tulis instruksi untuk PM… (Ctrl/⌘+Enter = kirim)",

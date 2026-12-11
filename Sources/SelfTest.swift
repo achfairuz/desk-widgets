@@ -26,6 +26,7 @@ import Foundation
 // - route [send <teks> | answer <teks>]: rute sungguhan dari pm-sessions.json / pm-hook-event.json di folder data
 //              (cek pane lewat herdr). `send`: kirim seperti widget Prompt; `answer`: balas popup hook terbaru ke
 //              pane asalnya. Untuk uji dengan DESKWIDGETS_HOME sementara + pane uji
+// - promptchips: chip tugas widget Prompt per tanggal (urutan kelompok, label Hari ini/Kemarin/9 Des/tahun, Lainnya)
 // - mcp      : submenu MCP + form Tambah MCP (arg: file PNG jendela); lihat MCPHubSelfTest.swift
 // - island   : aturan Dynamic Island (kejadian yang melebarkan, kembali kompak, isi per profil, posisi/lebar
 //              dengan dan tanpa notch, config default nyala); lihat IslandSelfTest.swift
@@ -199,6 +200,8 @@ enum SelfTest {
             return DragSelfTest.run()
         case "island":
             return IslandSelfTest.run()
+        case "promptchips":
+            return promptChips()
         case "mcp":
             return MCPSelfTest.run(arg)
         case "tools":
@@ -630,5 +633,39 @@ enum SelfTest {
         expect(leftovers.isEmpty, "tulis atomik: tidak ada file sementara tertinggal \(leftovers)")
         print(fails == 0 ? "profiles: semua lulus" : "profiles: \(fails) GAGAL")
         return fails == 0 ? 0 : 1
+    }
+
+    /// `--selftest promptchips`: PromptChipGroups (aturan sama dengan web/chip-groups.js, diuji di tests/test_prompt_chips.py).
+    static func promptChips() -> Int32 {
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "Asia/Jakarta")!
+        let iso = ISO8601DateFormatter()
+        func item(_ id: String, _ created: String?, started: String? = nil) -> AuditItem {
+            AuditItem(id: id, area: "", task: "t\(id)", scale: "", priority: "", status: "belum",
+                      startedAt: started.flatMap { iso.date(from: $0) }, createdAt: created.flatMap { iso.date(from: $0) })
+        }
+        let now = iso.date(from: "2026-12-11T09:00:00+07:00")!
+        let items = [
+            item("1", "2025-12-09T10:00:00+07:00"),
+            item("2", "2026-12-09T08:00:00+07:00"),
+            item("3", "2026-12-09T15:00:00+07:00"),
+            item("4", nil),
+            item("5", "2026-12-10T23:59:00+07:00"),
+            item("6", "2026-12-11T00:01:00+07:00"),
+            item("7", nil, started: "2026-12-11T08:00:00+07:00"),
+            item("10", nil),
+            item("9", "2026-12-10T16:00:00Z"),   // = 10 Des 23:00 WIB → Kemarin, sebelum #5 (23:59)
+        ]
+        let g = PromptChipGroups.groups(items, now: now, calendar: cal)
+        let got = g.map { "\($0.label):\($0.items.map(\.id).joined(separator: ","))" }.joined(separator: " | ")
+        let want = "Hari ini:7,6 | Kemarin:5,9 | 9 Des:3,2 | 9 Des 2025:1 | Lainnya:10,4"
+        let keys = g.map(\.id).joined(separator: ",")
+        let wantKeys = "2026-12-11,2026-12-10,2026-12-09,2025-12-09,"
+        var ok = got == want && keys == wantKeys
+        ok = ok && PromptChipGroups.groups([], now: now, calendar: cal).isEmpty
+        print("promptchips: \(got)")
+        print("keys       : \(keys)")
+        print(ok ? "OK" : "GAGAL (harap: \(want) / \(wantKeys))")
+        return ok ? 0 : 1
     }
 }

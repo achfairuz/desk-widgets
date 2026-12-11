@@ -323,6 +323,8 @@ a.chip-pr:hover { text-decoration: underline; }
 .chip-item { background: var(--lavender-soft); }
 .chip-task { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
 .chip-id { font-weight: 700; }
+/* Prompt widget: day label in front of each group of task chips. */
+.chip-day { align-self: center; margin-left: 4px; font-size: 0.7rem; font-weight: 600; color: var(--ink-soft); white-space: nowrap; }
 
 .badge {
   display: inline-block; padding: 2px 9px; border-radius: 999px;
