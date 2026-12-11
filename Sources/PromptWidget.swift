@@ -807,15 +807,35 @@ struct PromptWidget: View {
     }
 
     private var itemChips: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 4) {
-                chip("Umum", id: nil, done: false, running: false)
-                ForEach(audit.items) { chip($0.isCancelled ? "#\($0.id) ✖" : "#\($0.id)", id: $0.id, done: $0.isClosed && !$0.isCancelled,
-                                            faded: $0.isCancelled, running: $0.isRunning, help: $0.task) }
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    chip("Umum", id: nil, done: false, running: false).id(PromptChipGroups.generalAnchor)
+                    ForEach(PromptChipGroups.groups(audit.items)) { g in
+                        Text(g.label)
+                            .font(p.isComic ? Comic.bold(9) : Theme.font(9, .semibold))
+                            .foregroundStyle(p.isComic ? Comic.ink.opacity(0.6) : p.inkSoft)
+                            .lineLimit(1).fixedSize()
+                            .padding(.leading, 4)
+                        ForEach(g.items) { chip($0.isCancelled ? "#\($0.id) ✖" : "#\($0.id)", id: $0.id, done: $0.isClosed && !$0.isCancelled,
+                                                faded: $0.isCancelled, running: $0.isRunning, help: $0.task).id($0.id) }
+                    }
+                }
+                .padding(.vertical, 1)
             }
-            .padding(.vertical, 1)
+            .scrollIndicators(.never)
+            .onAppear { revealSelected(proxy, animated: false) }
+            .onChange(of: store.selectedItem) { _, _ in revealSelected(proxy, animated: true) }
         }
-        .scrollIndicators(.never)
+    }
+
+    /// Geser deretan chip supaya chip terpilih terlihat (tugas lama bisa jauh di kanan).
+    private func revealSelected(_ proxy: ScrollViewProxy, animated: Bool) {
+        let target = store.selectedItem ?? PromptChipGroups.generalAnchor
+        DispatchQueue.main.async {
+            if animated { withAnimation(.easeOut(duration: 0.2)) { proxy.scrollTo(target, anchor: .center) } }
+            else { proxy.scrollTo(target, anchor: .center) }
+        }
     }
 
     @ViewBuilder
@@ -1392,5 +1412,65 @@ extension PromptStore.Pending.Phase {
         case .waiting(let t): return "Ketikan di terminal PM: \(t)\nPesan dikirim otomatis begitu kotak input kosong (maks. 10 menit)."
         case .confirm(let w): return w
         }
+    }
+}
+
+// MARK: - Chip tugas per tanggal (widget Prompt)
+
+/// Kelompok chip tugas: tanggal terbaru dulu ("Hari ini", "Kemarin", "9 Des", "9 Des 2025"), di dalamnya tugas
+/// terbaru dulu, lalu "Lainnya" (tanpa tanggal) di akhir. Tanggal = `createdAt` (cadangan `startedAt`), supaya chip
+/// tidak berpindah kelompok setiap ada aktivitas. Aturan yang sama ada di web/chip-groups.js.
+enum PromptChipGroups {
+    static let generalAnchor = "__umum__"
+
+    struct Group: Identifiable, Equatable {
+        /// "yyyy-MM-dd" (zona waktu lokal), atau "" untuk "Lainnya".
+        var id: String
+        var label: String
+        var items: [AuditItem]
+    }
+
+    static func day(of it: AuditItem) -> Date? { it.createdAt ?? it.startedAt }
+
+    static func groups(_ items: [AuditItem], now: Date = Date(), calendar: Calendar = .current) -> [Group] {
+        var byDay: [Date: [AuditItem]] = [:]
+        var other: [AuditItem] = []
+        for it in items {
+            if let d = day(of: it) { byDay[calendar.startOfDay(for: d), default: []].append(it) } else { other.append(it) }
+        }
+        let keyFmt = DateFormatter()
+        keyFmt.calendar = calendar
+        keyFmt.timeZone = calendar.timeZone
+        keyFmt.locale = Locale(identifier: "en_US_POSIX")
+        keyFmt.dateFormat = "yyyy-MM-dd"
+        var out = byDay.keys.sorted(by: >).map { d in
+            Group(id: keyFmt.string(from: d), label: label(d, now: now, calendar: calendar),
+                  items: byDay[d]!.sorted { a, b in
+                      let da = day(of: a)!, db = day(of: b)!
+                      return da != db ? da > db : idOrder(a.id, b.id)
+                  })
+        }
+        if !other.isEmpty { out.append(Group(id: "", label: "Lainnya", items: other.sorted { idOrder($0.id, $1.id) })) }
+        return out
+    }
+
+    /// Label hari: "Hari ini" / "Kemarin" / "9 Des" / "9 Des 2025" (tahun hanya kalau beda tahun).
+    static func label(_ day: Date, now: Date, calendar: Calendar = .current) -> String {
+        let today = calendar.startOfDay(for: now)
+        let d = calendar.startOfDay(for: day)
+        if d == today { return "Hari ini" }
+        if let y = calendar.date(byAdding: .day, value: -1, to: today), d == y { return "Kemarin" }
+        let f = DateFormatter()
+        f.calendar = calendar
+        f.timeZone = calendar.timeZone
+        f.locale = Locale(identifier: "id_ID")
+        f.dateFormat = calendar.component(.year, from: d) == calendar.component(.year, from: today) ? "d MMM" : "d MMM yyyy"
+        return f.string(from: d)
+    }
+
+    /// id terbaru dulu: angka dibanding sebagai angka ("10" sebelum "9"), selain itu sebagai teks.
+    static func idOrder(_ a: String, _ b: String) -> Bool {
+        if let x = Int(a), let y = Int(b) { return x > y }
+        return a.localizedStandardCompare(b) == .orderedDescending
     }
 }
