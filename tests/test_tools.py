@@ -20,11 +20,11 @@ class ToolsRulesTest(unittest.TestCase):
             self.assertEqual(core.norm_widget(a), "channels")
 
     def test_profile_available(self):
-        self.assertEqual(core.profile_available("developer"), core.WIDGETS + ["devtools"])
+        self.assertEqual(core.profile_available("developer"), core.WIDGETS + ["ideas", "devtools"])
         self.assertEqual(core.profile_available("marketing"),
-                         ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi", "palette", "channels"])
+                         ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi", "palette", "ideas", "channels"])
         self.assertEqual(core.profile_available("design"),
-                         ["audit", "calendar", "schedule", "timer", "notes", "palette", "moodboard", "links", "designtools"])
+                         ["audit", "calendar", "schedule", "timer", "notes", "palette", "moodboard", "links", "ideas", "designtools"])
         self.assertEqual(core.PROFILE_TOOLS, {"developer": "devtools", "marketing": "channels", "design": "designtools"})
 
     def test_active_widgets_default_on_and_hand_written_lists_ignored(self):
@@ -32,16 +32,16 @@ class ToolsRulesTest(unittest.TestCase):
         self.assertEqual(core.active_widgets({})[-1], "devtools")
         self.assertEqual(core.active_widgets(core.new_install_config())[-1], "devtools")
         c = {"version": 2, "profile": {"name": "design"}}
-        self.assertEqual(core.active_widgets(c), ["audit", "timer", "notes", "palette", "moodboard", "designtools"])
+        self.assertEqual(core.active_widgets(c), ["audit", "timer", "notes", "palette", "moodboard", "ideas", "designtools"])
         # written by hand into the lists: does not decide anything
         c = {"version": 2, "profile": {"name": "marketing"},
              "widgets": {"enabled": ["audit", "devtools"], "byProfile": {"marketing": ["notes", "channels", "devtools"]},
                          "disabled": ["channels"]}}
         self.assertEqual(core.profile_widgets(c), ["notes"])
-        self.assertEqual(core.active_widgets(c), ["notes"])
+        self.assertEqual(core.active_widgets(c), ["notes", "ideas"])
         c["profile"]["name"] = "developer"
         self.assertEqual(core.profile_widgets(c), ["audit"])
-        self.assertEqual(core.active_widgets(c), ["audit", "devtools"])
+        self.assertEqual(core.active_widgets(c), ["audit", "ideas", "devtools"])
 
     def test_plan_dates_and_statuses(self):
         t = datetime.date(2026, 12, 5)
@@ -86,11 +86,11 @@ class ToolsCLITest(DataDirTest):
         self.init_audit()
         rc, out, err = self.run_cli("config", "show")
         self.assertEqual(rc, 0, err)
-        self.assertIn("widgets : audit calendar schedule timer notes prompt pmDialog devtools\n", out)
+        self.assertIn("widgets : audit calendar schedule timer notes prompt pmDialog ideas devtools\n", out)
         # off / on through widgets.disabled only
         rc, out, err = self.run_cli("config", "disable-widget", "alat-dev")
         self.assertEqual(rc, 0, err)
-        self.assertIn("widgets : audit calendar schedule timer notes prompt pmDialog\n", out)
+        self.assertIn("widgets : audit calendar schedule timer notes prompt pmDialog ideas\n", out)
         self.assertEqual(self.widgets(), {"disabled": ["devtools"]})
         rc, out, err = self.run_cli("config", "disable-widget", "notes")
         self.assertEqual(self.widgets()["enabled"], ["audit", "calendar", "schedule", "timer", "prompt", "pmDialog", "herdr"])
@@ -105,19 +105,19 @@ class ToolsCLITest(DataDirTest):
         self.assertIn("widget tidak dikenal: kanal", err)
 
         rc, out, err = self.run_cli("config", "set", "profile.name", "marketing")
-        self.assertIn("widgets : audit calendar schedule timer notes links kpi channels\n", out)
+        self.assertIn("widgets : audit calendar schedule timer notes links kpi ideas channels\n", out)
         rc, out, err = self.run_cli("config", "disable-widget", "devtools")
         self.assertEqual(rc, 1)
         self.assertIn("widget tidak dikenal di profil marketing: devtools", err)
         rc, out, err = self.run_cli("config", "disable-widget", "kanal-marketing", "kpi")
         self.assertEqual(rc, 0, err)
-        self.assertIn("widgets : audit calendar schedule timer notes links\n", out)
+        self.assertIn("widgets : audit calendar schedule timer notes links ideas\n", out)
         w = self.widgets()
         self.assertEqual(w["disabled"], ["channels"])
         self.assertEqual(w["byProfile"], {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links"]})
 
         rc, out, err = self.run_cli("config", "set", "profile.name", "design")
-        self.assertIn("widgets : audit timer notes palette moodboard designtools\n", out)
+        self.assertIn("widgets : audit timer notes palette moodboard ideas designtools\n", out)
         rc, out, err = self.run_cli("config", "enable-widget", "channels")
         self.assertEqual(rc, 1)
         self.assertIn("widget tidak dikenal di profil design: channels", err)
@@ -127,7 +127,7 @@ class ToolsCLITest(DataDirTest):
         self.assertEqual(rc, 0, err)
         self.assertEqual(self.widgets()["disabled"], ["channels", "designtools"])
         rc, out, err = self.run_cli("config", "enable-widget", "links")
-        self.assertIn("widgets : audit timer notes palette moodboard links\n", out)
+        self.assertIn("widgets : audit timer notes palette moodboard links ideas\n", out)
         rc, out, err = self.run_cli("config", "set", "profile.name", "marketing")
         rc, out, err = self.run_cli("config", "enable-widget", "moodboard")
         self.assertEqual(rc, 1)                       # marketing no longer has moodboard

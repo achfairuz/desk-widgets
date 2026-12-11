@@ -69,8 +69,8 @@ USAGE = """Pakai:
                                           Di profil marketing: audit calendar schedule timer notes links kpi
                                           palette; design: audit calendar schedule timer notes palette moodboard
                                           links (tersimpan di widgets.byProfile.<profil>)
-                                          island = Dynamic Island app macOS, semua profil, default nyala
-                                          (dimatikan lewat widgets.disabled)
+                                          island = Dynamic Island app macOS, ideas (alias ide) = Rencana Ide:
+                                          semua profil, default nyala (dimatikan lewat widgets.disabled)
                                           widget alat profil, default nyala di profilnya (widgets.disabled):
                                           devtools (Alat Dev, developer), channels (Kanal Marketing, marketing),
                                           designtools (Alat Desain, design)
@@ -126,6 +126,18 @@ USAGE = """Pakai:
   deskctl kpi set <id|label> <capaian>    capaian baru; "+5" = tambah 5 dari nilai sekarang
   deskctl kpi target <id|label> <target>  ubah angka target
   deskctl kpi remove <id|label>
+  deskctl ide [list] [--json]             widget Rencana Ide (ideas.json, alias: idea): ide ke depan, bukan
+                                          tugas; dikelompokkan per target, terdekat dulu
+  deskctl ide add "<judul>" [target] [prioritas] [catatan]
+                                          target: bulan-ini | bulan-depan | kuartal-ini | nanti (default) |
+                                          YYYY-MM; prioritas Tinggi|Sedang (default)|Rendah
+  deskctl ide set <id|judul> <field> <nilai>
+                                          field: judul catatan target prio status ("" = hapus catatan)
+  deskctl ide status <id|judul> <status>  ide | direncanakan | dikerjakan | selesai | dibuang
+  deskctl ide task <id|judul> [estimasi] [--profile <p>]
+                                          jadikan tugas (seperti task add, area "Ide", estimasi default 30) di
+                                          daftar tugas profil aktif; ide jadi "dikerjakan" + taut ke id tugas
+  deskctl ide rm <id|judul>
   deskctl palette [list]                  widget Palet Warna (palette.json)
   deskctl palette new "<nama>" [hex…]     palet baru, mis. new "Brand" "#FF8FB8" 5B4A6B
   deskctl palette add <id|nama> <hex>…    tambah warna ke palet
@@ -356,17 +368,18 @@ def _config(o, sub, args):
         rest = []
         for a in args:
             w = core.norm_widget(a)
-            if w in core.DEFAULT_ON_WIDGETS:          # Dynamic Island: every profile, widgets.disabled
+            if w in core.DEFAULT_ON_WIDGETS:          # Dynamic Island / Rencana Ide: every profile, widgets.disabled
                 core.set_default_on(c, w, sub == "enable-widget")
                 continue
             if w not in avail:
                 raise core.DeskError("widget tidak dikenal%s: %s (pilih: %s)" % (
-                    "" if prof == "developer" else " di profil " + prof, a, " ".join(avail + core.DEFAULT_ON_WIDGETS)))
+                    "" if prof == "developer" else " di profil " + prof, a,
+                    " ".join(avail + [x for x in core.DEFAULT_ON_WIDGETS if x not in avail])))
             if w in core.PROFILE_TOOLS.values():      # profile tool widget: on by default, widgets.disabled
                 core.set_default_on(c, w, sub == "enable-widget")
                 continue
             rest.append(w)
-        avail = [w for w in avail if w not in core.PROFILE_TOOLS.values()]
+        avail = [w for w in avail if w not in core.PROFILE_TOOLS.values() and w not in core.DEFAULT_ON_WIDGETS]
         for w in rest:
             if sub == "enable-widget" and w not in ws:
                 ws.append(w)
@@ -654,6 +667,44 @@ def _kpi(o, args):
     else:
         usage_exit(o, "pakai: deskctl kpi [list] | add \"<label>\" <target> [capaian] [satuan] | set <id|label> <capaian> |"
                       " target <id|label> <target> | remove <id|label>")
+
+
+IDE_USAGE = ("pakai: deskctl ide [list] [--json] | add \"<judul>\" [target] [prioritas] [catatan] |"
+             " set <id|judul> <judul|catatan|target|prio|status> <nilai> | status <id|judul> <status> |"
+             " task <id|judul> [estimasi] [--profile p] | rm <id|judul>")
+
+
+def _ide(o, args):
+    """deskctl ide … (alias idea): widget Rencana Ide (ideas.json)."""
+    args, prof = _take_profile(o, list(args), "ide")
+    as_json = "--json" in args
+    args = [x for x in args if x != "--json"]
+    sub = args[0] if args else "list"
+    a = args[1:]
+    # target dua kata tanpa tanda kutip: ide add "X" bulan depan Tinggi
+    if sub == "add" and len(a) > 2 and a[1].lower() in ("bulan", "kuartal"):
+        a = [a[0], a[1] + " " + a[2]] + a[3:]
+    if sub == "set" and len(a) > 3 and a[1].lower() == "target" and a[2].lower() in ("bulan", "kuartal"):
+        a = [a[0], a[1], a[2] + " " + a[3]] + a[4:]
+    if sub in ("-h", "--help", "help"):
+        o.print(IDE_USAGE[len("pakai: "):])
+    elif sub == "list" and not a:
+        if as_json:
+            o.print(json.dumps(core.ideas_read(), ensure_ascii=False, indent=2))
+        else:
+            o.result(core.ideas_list())
+    elif sub == "add" and 1 <= len(a) <= 4 and a[0]:
+        o.result(core.idea_add(a[0], a[1] if len(a) > 1 else "", a[2] if len(a) > 2 else "", a[3] if len(a) > 3 else ""))
+    elif sub == "set" and len(a) == 3:
+        o.result(core.idea_set(a[0], a[1], a[2]))
+    elif sub == "status" and len(a) == 2:
+        o.result(core.idea_status(a[0], a[1]))
+    elif sub in ("task", "tugas") and 1 <= len(a) <= 2:
+        o.result(core.idea_to_task(a[0], a[1] if len(a) > 1 else "30", prof))
+    elif sub in ("rm", "remove", "hapus") and len(a) == 1:
+        o.result(core.idea_remove(a[0]))
+    else:
+        usage_exit(o, IDE_USAGE)
 
 
 def _palette(o, args):
@@ -1089,6 +1140,8 @@ def run(argv, o):
         _kpi(o, args)
     elif cmd in ("palette", "palet"):
         _palette(o, args)
+    elif cmd in ("ide", "idea", "ideas"):
+        _ide(o, args)
     elif cmd in ("tools", "alat"):
         _tools(o, args)
     elif cmd in ("content", "konten"):

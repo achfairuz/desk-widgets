@@ -1016,10 +1016,18 @@ def home(c=None):
                 for i in _safe(core.content_upcoming)] if prof == "marketing" else []
     links = [{"id": "link-%s" % l.get("id"), "label": str(l.get("title") or l.get("url") or ""),
               "url": str(l.get("url") or "")} for l in _safe(core.links_read)] if "links" in avail else []
+    ideas = []   # Rencana Ide: open ideas (not selesai / dibuang), nearest target first, at most 20
+    if core.default_on_enabled(c, "ideas"):
+        for t, its in core.ideas_grouped(_safe(core.ideas_read) or []):
+            ideas += [{"id": str(i.get("id")), "title": str(i.get("title") or ""), "target": t,
+                       "targetLabel": core.idea_target_label(t), "priority": str(i.get("priority") or "Sedang"),
+                       "status": i["status"], "taskId": str(i.get("taskId") or "")}
+                      for i in its if i["status"] not in ("selesai", "dibuang")]
+        ideas = ideas[:20]
     return {"mac": {"name": mac_name(), "connected": True}, "connection": connection(), "profile": prof,
             "pmTarget": pm_target(c),
             "actions": actions(c), "running": running, "tasksSummary": summary, "tools": tools(c),
-            "palette": palette, "kpi": kpi, "channels": channels, "links": links}
+            "palette": palette, "kpi": kpi, "channels": channels, "links": links, "ideas": ideas}
 
 
 # ---------------------------------------------------------------------------------------------------------

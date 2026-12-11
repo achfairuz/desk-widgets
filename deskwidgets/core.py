@@ -292,7 +292,8 @@ PROFILE_DEFAULTS = {"marketing": ["audit", "calendar", "schedule", "timer", "not
 BACKENDS = ("herdr", "tmux", "terminal", "clipboard")
 # Widgets that are on by default in every profile, old and new configs alike (native macOS app). They are switched
 # off by listing them in widgets.disabled; widgets.enabled (and the web UI, which rewrites it) never turns them off.
-DEFAULT_ON_WIDGETS = ["island"]
+# ideas = Rencana Ide (ideas.json): a window widget in every profile, so old configs get it without a migration.
+DEFAULT_ON_WIDGETS = ["island", "ideas"]
 
 
 def config_path():
@@ -362,6 +363,8 @@ def norm_widget(w):
         return "moodboard"
     if l in ("island", "dynamic-island", "dynamicisland", "dynamic_island"):
         return "island"
+    if l in ("ideas", "ide", "idea", "rencana-ide", "rencanaide", "rencana"):
+        return "ideas"
     if l in ("devtools", "dev-tools", "alat-dev"):
         return "devtools"
     if l in ("designtools", "design-tools", "alat-desain", "alatdesain"):
@@ -408,17 +411,18 @@ def profile_name(c):
 def profile_available(name):
     """Widgets that can be switched on in this profile (menu order)."""
     if name == "developer":
-        return list(WIDGETS) + ["devtools"]
+        return list(WIDGETS) + ["ideas", "devtools"]
     if name == "marketing":
-        return COMMON_WIDGETS + ["links", "kpi", "palette", "channels"]
-    return COMMON_WIDGETS + ["palette", "moodboard", "links", "designtools"]
+        return COMMON_WIDGETS + ["links", "kpi", "palette", "ideas", "channels"]
+    return COMMON_WIDGETS + ["palette", "moodboard", "links", "ideas", "designtools"]
 
 
 def profile_widgets(c):
     """Listed widgets of the current profile (widgets.enabled / byProfile; same rules as Sources/Config.swift).
-    Profile tool widgets are never part of this list, even when written into it by hand (see active_widgets)."""
+    Profile tool widgets and default-on widgets (Rencana Ide) are never part of this list, even when written into it
+    by hand (see active_widgets)."""
     name = profile_name(c)
-    tools = list(PROFILE_TOOLS.values())
+    tools = list(PROFILE_TOOLS.values()) + DEFAULT_ON_WIDGETS
     if name == "developer":
         return [x for x in eff(c)["widgets"] if x not in tools]
     w = c.get("widgets") if isinstance(c.get("widgets"), dict) else {}
@@ -428,10 +432,10 @@ def profile_widgets(c):
 
 
 def active_widgets(c):
-    """profile_widgets plus the profile's tool widget when it is on (widgets.disabled), in profile_available order
-    (the tool comes last); developer keeps the order of widgets.enabled."""
+    """profile_widgets plus Rencana Ide and the profile's tool widget when they are on (widgets.disabled), in
+    profile_available order (the tool comes last); developer keeps the order of widgets.enabled."""
     tool = PROFILE_TOOLS[profile_name(c)]
-    return profile_widgets(c) + ([tool] if default_on_enabled(c, tool) else [])
+    return profile_widgets(c) + [w for w in ("ideas", tool) if default_on_enabled(c, w)]
 
 
 def repos(c):
@@ -1672,6 +1676,222 @@ def palette_remove(key, color=None):
             it["colors"] = [c for c in cur if c != h]
             res.say("palet #%s %s: %s dihapus" % (it.get("id"), it.get("name"), h))
         write_atomic(path("palette.json"), d)
+    return res
+
+
+# ---------------------------------------------------------------------------------------------------------
+# Rencana Ide (ideas.json, same file as Sources/IdeasWidget.swift): ideas for later, not tasks being worked on.
+# {"ideas": [{"id": "1", "title": "...", "note": "...", "target": "bulan ini|bulan depan|kuartal ini|nanti|2027-01",
+#             "priority": "Tinggi|Sedang|Rendah", "status": "ide|direncanakan|dikerjakan|selesai|dibuang",
+#             "createdAt": "<iso>", "updatedAt": "<iso>", "taskId": "12", "taskProfile": "developer"}]}
+
+IDEA_STATUSES = ["ide", "direncanakan", "dikerjakan", "selesai", "dibuang"]
+IDEA_TARGETS = ["bulan ini", "bulan depan", "kuartal ini", "nanti"]
+IDEA_PRIOS = ["Tinggi", "Sedang", "Rendah"]
+_MONTHS_ID = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"]
+
+
+def norm_idea_target(s):
+    """"bulan ini" / "bulan depan" / "kuartal ini" / "nanti" / "YYYY-MM"; aliases accepted, "" = nanti."""
+    l = re.sub(r"[\s_-]+", " ", str(s or "").strip().lower())
+    if l in ("", "nanti", "later", "someday", "kapan kapan", "suatu saat"):
+        return "nanti"
+    if l in ("bulan ini", "bulanini", "ini", "this month", "month"):
+        return "bulan ini"
+    if l in ("bulan depan", "depan", "next month", "next"):
+        return "bulan depan"
+    if l in ("kuartal ini", "kuartal", "q", "quarter", "this quarter"):
+        return "kuartal ini"
+    m = re.fullmatch(r"(\d{4})\s(\d{1,2})", l)
+    if m and 1 <= int(m.group(2)) <= 12:
+        return "%s-%02d" % (m.group(1), int(m.group(2)))
+    raise DeskError("target harus bulan-ini, bulan-depan, kuartal-ini, nanti, atau bulan YYYY-MM (bukan %r)" % str(s))
+
+
+def norm_idea_status(s):
+    l = str(s or "").strip().lower()
+    for st, aliases in (("ide", ("ide", "idea", "baru")),
+                        ("direncanakan", ("direncanakan", "rencana", "plan", "planned", "rencanakan")),
+                        ("dikerjakan", ("dikerjakan", "kerjakan", "doing", "wip", "berjalan", "jalan")),
+                        ("selesai", ("selesai", "done", "beres")),
+                        ("dibuang", ("dibuang", "buang", "drop", "dropped", "batal", "dibatalkan"))):
+        if l in aliases:
+            return st
+    raise DeskError("status ide harus %s (bukan %r)" % (", ".join(IDEA_STATUSES), str(s)))
+
+
+def next_idea_status(st):
+    """Click on the status chip: ide -> direncanakan -> dikerjakan -> selesai -> ide; dibuang -> ide."""
+    i = IDEA_STATUSES.index(st) if st in IDEA_STATUSES[:4] else 3
+    return IDEA_STATUSES[(i + 1) % 4]
+
+
+def _norm_idea_prio(s):
+    p = str(s or "").strip().capitalize() or "Sedang"
+    if p in ("High", "H"):
+        p = "Tinggi"
+    if p in ("Medium", "M"):
+        p = "Sedang"
+    if p in ("Low", "L"):
+        p = "Rendah"
+    if p not in IDEA_PRIOS:
+        raise DeskError("prioritas harus Tinggi, Sedang, atau Rendah (bukan %r)" % str(s))
+    return p
+
+
+def idea_target_rank(target, today=None):
+    """Sort key of a target group: nearest first (a month in the past first of all), "nanti" last."""
+    t = today or datetime.date.today()
+    now = t.year * 12 + t.month - 1
+    if target == "bulan ini":
+        return (now, 0)
+    if target == "bulan depan":
+        return (now + 1, 1)
+    if target == "kuartal ini":
+        return (now + 2 - (t.month - 1) % 3, 2)
+    m = re.fullmatch(r"(\d{4})-(\d{2})", str(target or ""))
+    if m:
+        return (int(m.group(1)) * 12 + int(m.group(2)) - 1, 3)
+    return (10 ** 9, 9)
+
+
+def idea_target_label(target):
+    m = re.fullmatch(r"(\d{4})-(\d{2})", str(target or ""))
+    if m and 1 <= int(m.group(2)) <= 12:
+        return "%s %s" % (_MONTHS_ID[int(m.group(2)) - 1], m.group(1))
+    return str(target or "nanti").capitalize()
+
+
+def ideas_read():
+    items = _list_load("ideas.json", "ideas")[1]
+    for it in items:   # written by hand: fill what the widget needs
+        it["status"] = it.get("status") if it.get("status") in IDEA_STATUSES else "ide"
+        try:
+            it["target"] = norm_idea_target(it.get("target"))
+        except DeskError:
+            it["target"] = "nanti"
+    return items
+
+
+def ideas_grouped(items, today=None):
+    """[(target, [ideas])], groups nearest first; open ideas before selesai/dibuang, then priority, then id."""
+    groups = {}
+    for it in items:
+        groups.setdefault(it.get("target") or "nanti", []).append(it)
+
+    def key(it):
+        closed = it.get("status") in ("selesai", "dibuang")
+        prio = IDEA_PRIOS.index(it["priority"]) if it.get("priority") in IDEA_PRIOS else 1
+        iid = str(it.get("id", ""))
+        return (closed, prio, int(iid) if iid.isdigit() else 10 ** 9, iid)
+    return [(t, sorted(groups[t], key=key)) for t in sorted(groups, key=lambda g: idea_target_rank(g, today))]
+
+
+def idea_line(it):
+    link = ("  -> tugas #%s%s" % (it["taskId"], "" if not it.get("taskProfile") or it.get("taskProfile") == "developer"
+                                  else " (%s)" % it["taskProfile"])) if it.get("taskId") else ""
+    return "%-4s %-13s %-7s %s%s" % (it.get("id"), it.get("status", "ide"), it.get("priority", ""), it.get("title", ""), link)
+
+
+def ideas_list():
+    res = Result()
+    items = ideas_read()
+    if not items:
+        res.say("belum ada ide (tambah: deskctl ide add \"<judul>\" [target] [prioritas] [catatan])")
+    for target, its in ideas_grouped(items):
+        res.say("== %s ==" % idea_target_label(target))
+        for it in its:
+            res.say(idea_line(it))
+            if it.get("note"):
+                res.say("     %s" % it["note"])
+    res.data["ideas"] = items
+    return res
+
+
+def idea_add(title, target="", prio="", note=""):
+    res = Result()
+    title = str(title).strip()
+    if not title:
+        raise DeskError("pakai: deskctl ide add \"<judul>\" [target] [prioritas] [catatan]", 2)
+    t, p = norm_idea_target(target), _norm_idea_prio(prio)
+    with locked():
+        d, items = _list_load("ideas.json", "ideas")
+        now = now_iso()
+        it = {"id": _next_id(items), "title": title, "target": t, "priority": p, "status": "ide", "createdAt": now}
+        if str(note).strip():
+            it["note"] = str(note).strip()
+        items.append(it)
+        write_atomic(path("ideas.json"), d)
+    res.say("ide #%s ditambahkan: %s (%s, %s)" % (it["id"], title, t if t in IDEA_TARGETS else idea_target_label(t), p))
+    res.data["idea"] = it
+    return res
+
+
+IDEA_FIELDS = {"judul": "title", "title": "title", "catatan": "note", "note": "note", "target": "target",
+               "prio": "priority", "prioritas": "priority", "priority": "priority", "status": "status"}
+
+
+def idea_set(key, field, value):
+    res = Result()
+    f = IDEA_FIELDS.get(str(field).strip().lower())
+    if not f:
+        raise DeskError("field ide harus judul, catatan, target, prio, atau status (bukan %r)" % str(field))
+    v = str(value).strip()
+    if f == "title" and not v:
+        raise DeskError("judul ide tidak boleh kosong")
+    v = {"target": norm_idea_target, "priority": _norm_idea_prio, "status": norm_idea_status}.get(f, lambda x: x)(v)
+    with locked():
+        d, items = _list_load("ideas.json", "ideas")
+        it = _pick(items, key, "title", "ide")
+        if f == "note" and not v:
+            it.pop("note", None)
+        else:
+            it[f] = v
+        it["updatedAt"] = now_iso()
+        write_atomic(path("ideas.json"), d)
+    res.say(idea_line(it))
+    res.data["idea"] = it
+    return res
+
+
+def idea_status(key, status):
+    return idea_set(key, "status", status)
+
+
+def idea_remove(key):
+    res = Result()
+    with locked():
+        d, items = _list_load("ideas.json", "ideas")
+        it = _pick(items, key, "title", "ide")
+        items.remove(it)
+        write_atomic(path("ideas.json"), d)
+    res.say("ide #%s dihapus: %s" % (it.get("id"), it.get("title")))
+    return res
+
+
+def idea_to_task(key, est="30", profile=None):
+    """Make the idea a task in the task list of `profile` (default: the active profile; same as `deskctl task add`,
+    area "Ide") and mark it dikerjakan with a link to the task id."""
+    prof = norm_profile(profile) or profile_name(load_config())
+    _, items = _list_load("ideas.json", "ideas")
+    it = _pick(items, key, "title", "ide")
+    if it.get("taskId"):
+        raise DeskError("ide #%s sudah jadi tugas #%s (%s)" % (it.get("id"), it["taskId"], it.get("taskProfile") or "developer"))
+    prio = it.get("priority") if it.get("priority") in IDEA_PRIOS else "Sedang"
+    with tasks_profile(prof):
+        r = audit_add("Ide", str(it.get("title") or "").strip(), prio, est, str(it.get("note") or ""))
+    tid = r.data["item"]["id"]
+    with locked():
+        d, items = _list_load("ideas.json", "ideas")
+        cur = next((i for i in items if str(i.get("id")) == str(it.get("id"))), None)
+        if cur is not None:
+            cur.update({"status": "dikerjakan", "taskId": tid, "taskProfile": prof, "updatedAt": now_iso()})
+            write_atomic(path("ideas.json"), d)
+            it = cur
+    res = Result()
+    res.extend(r)
+    res.say("ide #%s: dikerjakan -> tugas #%s (%s)" % (it.get("id"), tid, tasks_file(prof)))
+    res.data.update({"idea": it, "task": r.data["item"]})
     return res
 
 
