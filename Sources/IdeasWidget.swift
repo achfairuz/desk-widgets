@@ -200,19 +200,19 @@ enum Ideas {
     enum TaskResult: Equatable {
         case created(String)
         case alreadyTask(String)
-        case noTaskFile(String)      // developer: audit.json belum ada (dibuat PM lewat `deskctl audit init`)
         case failed
     }
 
     /// Jadikan tugas di daftar tugas `profile` (seperti `deskctl ide task`: area "Ide", prioritas + catatan ide,
-    /// estimasi 30 menit), lalu ide → "dikerjakan" + taskId/taskProfile.
+    /// estimasi 30 menit), lalu ide → "dikerjakan" + taskId/taskProfile. File tugas yang belum ada dibuat, juga
+    /// audit.json di profil developer (seperti `deskctl audit add`).
     static func makeTask(ideasURL: URL, id: String, profile: ProfileKind, tasksDir: URL = AppPaths.support) -> TaskResult {
         guard let it = parse(DataFile.read(ideasURL) ?? [:]).first(where: { $0.id == id }) else { return .failed }
         if !it.taskId.isEmpty { return .alreadyTask(it.taskId) }
         let tasks = AuditStore.fileURL(for: profile, in: tasksDir)
-        if profile.isDeveloper && !FileManager.default.fileExists(atPath: tasks.path) { return .noTaskFile(tasks.lastPathComponent) }
         guard let tid = ManualTasks.add(url: tasks, task: it.title, priority: it.priority, area: "Ide",
-                                        extra: ["estimateMin": 30, "note": it.note]) else { return .failed }
+                                        extra: ["estimateMin": 30, "note": it.note],
+                                        listTitle: profile.isDeveloper ? "Audit UI" : "Tugas") else { return .failed }
         set(url: ideasURL, id: id, ["status": "dikerjakan", "taskId": tid, "taskProfile": profile.rawValue])
         return .created(tid)
     }
@@ -477,7 +477,6 @@ struct IdeasWidget: View {
         switch store.makeTask(it.id, profile: profile) {
         case .created(let tid): say("Ide #\(it.id) → tugas #\(tid) (\(profile.isDeveloper ? "Audit" : profile.taskTitle))")
         case .alreadyTask(let tid): say("Ide #\(it.id) sudah jadi tugas #\(tid)")
-        case .noTaskFile(let f): say("\(f) belum ada; minta PM membuatnya (deskctl audit init)")
         case .failed: say("Gagal membuat tugas dari ide #\(it.id)")
         }
     }

@@ -74,7 +74,7 @@ deskctl config show
 deskctl ide add "<title>" [target] [prio] ["<note>"]  # idea for LATER (not a task): user says "nanti", "ke depannya"
 deskctl ide list | ide status <id> <ide|direncanakan|dikerjakan|selesai|dibuang>
 deskctl ide set <id> <judul|catatan|target|prio|status> <value>
-deskctl ide task <id> [estimate]             # idea -> task in the active profile's list; idea becomes dikerjakan
+deskctl ide task <id> [estimate]             # idea -> task in the active profile's list (created if missing); idea becomes dikerjakan
 deskctl ide rm <id>
 ```
 

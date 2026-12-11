@@ -41,13 +41,14 @@ enum ManualTasks {
     /// Tambah tugas (file tugas dibuat kalau belum ada). Mengembalikan id baru. `extra`: field tambahan (mis.
     /// estimateMin / note dari Rencana Ide); teks kosong dilewati.
     @discardableResult
+    /// `listTitle`: judul daftar kalau file belum ada ("Audit UI" untuk audit.json, sama dengan `deskctl audit add`).
     static func add(url: URL, task: String, priority: String = "Sedang", area: String = "", createdAt: Date = Date(),
-                    extra: [String: Any] = [:]) -> String? {
+                    extra: [String: Any] = [:], listTitle: String = "Tugas") -> String? {
         let t = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
         var newID: String?
         let now = iso()
-        DataFile.update(url, empty: ["title": "Tugas", "items": [[String: Any]]()]) { obj in
+        DataFile.update(url, empty: ["title": listTitle, "items": [[String: Any]]()]) { obj in
             var items = obj["items"] as? [[String: Any]] ?? []
             let id = DataFile.nextID(items)
             var it: [String: Any] = ["id": id, "area": area.trimmingCharacters(in: .whitespacesAndNewlines), "task": t, "scale": "",

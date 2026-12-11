@@ -153,14 +153,15 @@ class IdeaCLITest(DataDirTest):
     def test_task_developer_and_profile_flag(self):
         self.ok("ide", "add", "A")
         self.ok("ide", "add", "B")
-        rc, out, err = self.run_cli("ide", "task", "1")       # developer: audit.json comes from the PM (audit init)
-        self.assertEqual(rc, 2)
-        self.assertIn("audit.json belum ada", err)
-        self.assertEqual(self.ideas()[0]["status"], "ide")
-        self.init_audit()
-        out = self.ok("ide", "task", "1")
+        self.assertFalse(os.path.exists(os.path.join(self.home, "audit.json")))
+        out = self.ok("ide", "task", "1")       # developer without audit.json: created, like deskctl audit add
         self.assertIn("(audit.json)", out)
-        self.assertEqual(self.read_json("audit.json")["items"][-1]["task"], "A")
+        d = self.read_json("audit.json")
+        self.assertEqual((d["title"], [i["task"] for i in d["items"]]), ("Audit UI", ["A"]))
+        self.assertEqual((self.ideas()[0]["status"], self.ideas()[0]["taskProfile"]), ("dikerjakan", "developer"))
+        self.ok("ide", "add", "C")
+        self.ok("ide", "task", "C")             # an existing audit.json gets the next id
+        self.assertEqual([(i["id"], i["task"]) for i in self.read_json("audit.json")["items"]], [("1", "A"), ("2", "C")])
         self.ok("ide", "task", "B", "--profile", "design")
         self.assertEqual(self.read_json("tasks-design.json")["items"][0]["task"], "B")
         self.assertEqual(self.ideas()[1]["taskProfile"], "design")

@@ -93,8 +93,16 @@ extension SelfTest {
         expect(Ideas.set(url: url, id: "1", ["note": ""]) && raw()[0]["note"] == nil, "catatan kosong = dihapus")
 
         // Jadikan tugas
-        expect(Ideas.makeTask(ideasURL: url, id: "1", profile: .developer, tasksDir: tmp) == .noTaskFile("audit.json")
-               && raw()[0]["status"] as? String == "ide", "developer tanpa audit.json: tidak dibuat")
+        let fresh = tmp.appendingPathComponent("baru", isDirectory: true)       // pengguna baru: audit.json belum ada
+        let freshIdeas = fresh.appendingPathComponent("ideas.json")
+        _ = Ideas.add(url: freshIdeas, title: "Pertama")
+        let freshAudit = DataFile.read(fresh.appendingPathComponent("audit.json"))
+        expect(freshAudit == nil && Ideas.makeTask(ideasURL: freshIdeas, id: "1", profile: .developer, tasksDir: fresh) == .created("1"),
+               "developer tanpa audit.json: dibuat (seperti deskctl audit add)")
+        let created = DataFile.read(fresh.appendingPathComponent("audit.json")) ?? [:]
+        expect(created["title"] as? String == "Audit UI" && (created["items"] as? [[String: Any]])?.first?["task"] as? String == "Pertama"
+               && (DataFile.read(freshIdeas)?["ideas"] as? [[String: Any]])?.first?["taskProfile"] as? String == "developer",
+               "audit.json baru: judul Audit UI, tugas dari ide, ide tertaut")
         expect(Ideas.makeTask(ideasURL: url, id: "1", profile: .marketing, tasksDir: tmp) == .created("1"), "jadikan tugas (marketing)")
         let task = (DataFile.read(tmp.appendingPathComponent("tasks-marketing.json"))?["items"] as? [[String: Any]])?.first ?? [:]
         expect(task["task"] as? String == "Ekspor PDF" && task["area"] as? String == "Ide" && task["priority"] as? String == "Tinggi"

@@ -8,7 +8,8 @@
   turns it off; old configs get it without a migration). Ideas for later, grouped by rough target (bulan ini, bulan
   depan, kuartal ini, a month `YYYY-MM`, nanti), nearest first; priority; status ide → direncanakan → dikerjakan →
   selesai / dibuang. Type + ↩ to add, click the status chip to move on (right-click: any status, target, priority),
-  bin clicked twice to delete, "Jadikan tugas" creates a task in the active profile's task list and links it.
+  bin clicked twice to delete, "Jadikan tugas" creates a task in the active profile's task list and links it (the
+  list is created when missing, `audit.json` too, like `deskctl audit add`).
 - Data in `ideas.json` (atomic writes, reloaded on change). CLI: `deskctl ide list | add | set | status | task | rm`
   (alias `idea`). Mobile `/home` gains `ideas[]` (open ideas). `DeskWidgets --selftest ideas`.
 - Default layouts: Marketing/Design (Pastel, Anime) shorten Jadwal / Catatan to make room; Comic splits Catatan /
