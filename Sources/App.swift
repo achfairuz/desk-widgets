@@ -65,7 +65,7 @@ struct WidgetSpec {
 
 enum Layouts {
     static let ids = ["calendar", "timer", "timeline", "herdr", "notes", "audit", "emulator", "prompt",
-                      "links", "kpi", "palette", "moodboard", "devtools", "designtools", "channels"]
+                      "links", "kpi", "palette", "moodboard", "ideas", "devtools", "designtools", "channels"]
 
     // Pastel & Anime: Kalender + Timer di atas, Jadwal | herdr + Catatan di bawah (tidak berubah).
     static let classic: [WidgetSpec] = [
@@ -122,6 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
     private var emulator: EmulatorStore?
     private var links: LinksStore?
     private var kpi: KPIStore?
+    private var ideas: IdeasStore?
     private var palettes: PaletteStore?
     private var moodboard: MoodboardStore?
     /// Widget alat per profil (ProfileTools.swift).
@@ -250,6 +251,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         case "palette":
             if palettes == nil { palettes = PaletteStore() }
             root = AnyView(PaletteWidget(store: palettes!))
+        case "ideas":
+            if ideas == nil { ideas = IdeasStore() }
+            root = AnyView(IdeasWidget(store: ideas!))
         case "moodboard":
             if moodboard == nil { moodboard = MoodboardStore() }
             root = AnyView(MoodboardWidget(store: moodboard!))
@@ -374,6 +378,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 if id == "herdr" { herdr?.stop(); herdr = nil }
                 if id == "links" { links?.stop(); links = nil }
                 if id == "kpi" { kpi?.stop(); kpi = nil }
+                if id == "ideas" { ideas?.stop(); ideas = nil }
                 if id == "palette" { palettes?.stop(); palettes = nil }
                 if id == "moodboard" { moodboard?.stop(); moodboard = nil }
                 if id == "devtools" { devTools?.stop(); devTools = nil }

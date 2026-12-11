@@ -6,7 +6,8 @@ import AppKit
 // Render widget Audit, Timer, Catatan dan Prompt untuk setiap tema ke <folder>/macos-<tema>.png lalu keluar.
 // `--profile <developer|marketing|design|all>` (default: profil di config.json): profil lain dirender ke
 // <folder>/macos-<profil>-<tema>.png dengan widget profil itu (Marketing: Tugas manual, Target/KPI, Tautan Cepat;
-// Desain: Tugas manual, Palet Warna, Moodboard), dari links.json / kpi.json / palette.json / moodboard.dir.
+// Desain: Tugas manual, Palet Warna, Moodboard), dari links.json / kpi.json / palette.json / moodboard.dir. Rencana
+// Ide (ideas.json) ikut di setiap profil.
 // `--detail <id>` (boleh berulang): popup detail tugas itu juga, ke <folder>/macos-<tema>-detail-<id>.png.
 // `--agents`: panel "Agent butuh kamu" dari agent-attention.json di folder data, ke <folder>/macos-<tema>-agents.png.
 // Dynamic Island selalu ikut: tiga keadaan (kompak, melebar, besar) dengan dan tanpa notch, ke
@@ -61,7 +62,7 @@ enum ScreenshotRenderer {
         let prompt = PromptStore()
         let designTools = DesignToolsStore(watch: false, live: false)
         designTools.loadRecentNow()
-        let extra = ScreenshotPage.Extra(links: LinksStore(watch: false), kpi: KPIStore(watch: false),
+        let extra = ScreenshotPage.Extra(links: LinksStore(watch: false), kpi: KPIStore(watch: false), ideas: IdeasStore(watch: false),
                                          palettes: PaletteStore(watch: false), moodboard: MoodboardStore(watch: false),
                                          devTools: DevToolsStore(watch: false, live: false), designTools: designTools,
                                          channels: ChannelsStore(watch: false))
@@ -207,6 +208,7 @@ struct ScreenshotPage: View {
     struct Extra {
         let links: LinksStore
         let kpi: KPIStore
+        let ideas: IdeasStore
         let palettes: PaletteStore
         let moodboard: MoodboardStore
         let devTools: DevToolsStore
@@ -235,6 +237,7 @@ struct ScreenshotPage: View {
                     sized("channels", ChannelsWidget(store: e.channels))
                     sized("links", LinksWidget(store: e.links))
                 }
+                sized("ideas", IdeasWidget(store: e.ideas))
             case (.design, let e?):
                 VStack(spacing: 2) {
                     sized("audit", AuditWidget(store: audit))
@@ -244,12 +247,18 @@ struct ScreenshotPage: View {
                     sized("designtools", DesignToolsWidget(store: e.designTools, palettes: e.palettes))
                     sized("moodboard", MoodboardWidget(store: e.moodboard))
                 }
+                sized("ideas", IdeasWidget(store: e.ideas))
             default:
                 VStack(spacing: 2) {
                     sized("audit", AuditWidget(store: audit))
                     sized("prompt", PromptWidget(store: prompt, audit: audit))
                 }
-                if let e = extra { sized("devtools", DevToolsWidget(store: e.devTools)) }
+                if let e = extra {
+                    VStack(spacing: 2) {
+                        sized("devtools", DevToolsWidget(store: e.devTools))
+                        sized("ideas", IdeasWidget(store: e.ideas))
+                    }
+                }
             }
         }
         .padding(20)
@@ -401,6 +410,7 @@ struct SizeSheet: View {
         case "notes": NotesWidget(store: notes)
         case "links": LinksWidget(store: extra.links)
         case "kpi": KPIWidget(store: extra.kpi)
+        case "ideas": IdeasWidget(store: extra.ideas)
         case "palette": PaletteWidget(store: extra.palettes)
         case "moodboard": MoodboardWidget(store: extra.moodboard)
         case "devtools": DevToolsWidget(store: extra.devTools)

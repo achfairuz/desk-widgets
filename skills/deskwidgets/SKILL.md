@@ -71,7 +71,17 @@ deskctl schedule "<title>" <HH:MM> <minutes>
 deskctl notify "<title>" "<body>" [--item <id>] [--url <link>]
 deskctl reply "<text>" [--item <id>]
 deskctl config show
+deskctl ide add "<title>" [target] [prio] ["<note>"]  # idea for LATER (not a task): user says "nanti", "ke depannya"
+deskctl ide list | ide status <id> <ide|direncanakan|dikerjakan|selesai|dibuang>
+deskctl ide set <id> <judul|catatan|target|prio|status> <value>
+deskctl ide task <id> [estimate]             # idea -> task in the active profile's list (created if missing); idea becomes dikerjakan
+deskctl ide rm <id>
 ```
+
+Ideas (`deskctl ide`, alias `idea`; widget "Rencana Ide", `ideas.json`): when the user mentions something to do
+"nanti", "ke depannya", "kapan-kapan", or a plan for a later month, record it with `deskctl ide add` instead of
+`audit add`. Target: `bulan-ini`, `bulan-depan`, `kuartal-ini`, `nanti` (default) or a month `2027-01`; prio
+`Tinggi|Sedang|Rendah` (default Sedang). When work on it actually starts, `deskctl ide task <id>` creates the task.
 
 Status values: `belum` (todo), `berjalan` (in progress), `menunggu-pr` (code done, PR not opened yet),
 `review` (PR open, waiting), `revisi` (changes requested), `hold` (paused for now), `selesai` (done),

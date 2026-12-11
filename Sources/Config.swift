@@ -13,7 +13,8 @@ import Foundation
 //               "byProfile": {"marketing": ["audit", "calendar", "schedule", "timer", "notes", "links", "kpi"],
 //                             "design": ["audit", "timer", "notes", "palette", "moodboard"]}},
 //     (enabled = profil developer; byProfile.<nama> = profil lain, default per profil di ProfileKind.defaultWidgets)
-//     "disabled": ["island"]   (widget yang default NYALA di semua profil — WidgetID.defaultOn — dimatikan di sini;
+//     "disabled": ["island", "ideas"]   (widget yang default NYALA di semua profil — WidgetID.defaultOn: Dynamic
+//                               Island, Rencana Ide — dimatikan di sini;
 //                               juga widget alat profil: devtools / designtools / channels, WidgetID.profileTools)
 //   "profile": {"name": "developer|marketing|design"},   (default developer; lihat Profile.swift)
 //   "moodboard": {"dir": "/folder/gambar"},
@@ -53,7 +54,8 @@ enum WidgetID {
     static let extra = ["links", "kpi", "palette", "moodboard"]
     /// Widget yang default NYALA di semua profil, config lama maupun baru (Dynamic Island). Dimatikan lewat
     /// `widgets.disabled`, bukan `widgets.enabled` (daftar lama tidak mengenalnya, dan UI web menulis ulang daftar itu).
-    static let defaultOn = ["island"]
+    /// Rencana Ide (`ideas`, IdeasWidget.swift) adalah widget berjendela di semua profil, jadi juga ada di `available`.
+    static let defaultOn = ["island", "ideas"]
     /// Widget umum yang dipakai semua profil.
     static let common = ["audit", "calendar", "schedule", "timer", "notes"]
     /// Widget alat per profil (ProfileTools.swift): default NYALA di profilnya saja, dimatikan lewat
@@ -63,7 +65,7 @@ enum WidgetID {
         "audit": "Audit", "calendar": "Kalender", "schedule": "Jadwal", "timer": "Timer", "notes": "Catatan",
         "prompt": "Prompt PM", "pmDialog": "Popup izin PM", "herdr": "herdr", "emulator": "Emulator Android",
         "links": "Tautan Cepat", "kpi": "Target/KPI", "palette": "Palet Warna", "moodboard": "Moodboard",
-        "island": "Dynamic Island",
+        "island": "Dynamic Island", "ideas": "Rencana Ide",
         "devtools": "Alat Dev", "designtools": "Alat Desain", "channels": "Kanal Marketing",
     ]
     /// Judul di menu: di luar profil developer widget tugas bernama netral "Tugas".
@@ -83,6 +85,7 @@ enum WidgetID {
         case "palet", "palette": return "palette"
         case "moodboard": return "moodboard"
         case "island", "dynamic-island", "dynamicisland", "dynamic_island": return "island"
+        case "ideas", "ide", "idea", "rencana-ide", "rencanaide", "rencana": return "ideas"
         case "devtools", "dev-tools", "alat-dev": return "devtools"
         case "designtools", "design-tools", "alat-desain", "alatdesain": return "designtools"
         case "channels", "kanal", "kanal-marketing", "marketing-channels": return "channels"
@@ -340,9 +343,10 @@ final class AppConfig: @unchecked Sendable {
         if WidgetID.defaultOn.contains(nid) || WidgetID.profileTools.contains(nid) { return setDefaultOn(nid, enabled: on) }
         let v = value
         update { obj in
-            var list = v.enabledWidgets.filter { $0 != id && !WidgetID.profileTools.contains($0) }
+            let own = { (w: String) in !WidgetID.profileTools.contains(w) && !WidgetID.defaultOn.contains(w) }
+            var list = v.enabledWidgets.filter { $0 != id && own($0) }
             if on { list.append(id) }
-            let order = v.profile.available.filter { !WidgetID.profileTools.contains($0) }
+            let order = v.profile.available.filter(own)
             list = order.filter(list.contains) + (v.profile.isDeveloper ? list.filter { !order.contains($0) } : [])
             var w = obj["widgets"] as? [String: Any] ?? [:]
             if v.profile.isDeveloper {

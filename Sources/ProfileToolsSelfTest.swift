@@ -17,7 +17,7 @@ enum ProfileToolsSelfTest {
         fails = 0
         let d = UserDefaults(suiteName: "deskwidgets.selftest.tools.\(ProcessInfo.processInfo.processIdentifier)")!
         func cfg(_ o: [String: Any]) -> ConfigValue { AppConfig.parse(o, defaults: d) }
-        func on(_ c: ConfigValue) -> [String] { c.profile.available.filter(c.isEnabled) }
+        func on(_ c: ConfigValue) -> [String] { c.profile.available.filter { c.isEnabled($0) && $0 != "ideas" } }   // ideas: --selftest ideas
 
         // Set widget per profil
         let base: [String: Any] = ["version": 2, "terminal": ["backend": "tmux"], "widgets": ["enabled": ["audit", "prompt"]]]
