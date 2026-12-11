@@ -107,6 +107,7 @@ deskctl palette new "Brand" "#FF8FB8" 5B4A6B       # then: palette add Brand "#F
 deskctl ide add "Dark mode" bulan-depan Tinggi     # ideas.json; target bulan-ini | bulan-depan | kuartal-ini | nanti | 2027-01
 deskctl ide status 1 direncanakan                  # ide | direncanakan | dikerjakan | selesai | dibuang
 deskctl ide task 1                                 # idea -> task in the active profile's task list (area "Ide")
+deskctl ide apply 1 [--repo stack]                 # send the idea to the PM session of its repo ("Terapkan")
 deskctl config set moodboard.dir ~/Pictures/moodboard
 deskctl tools                                      # profile tool widget (devtools / channels / designtools), Figma, content plan
 deskctl tools figma add figma.com/design/abc/Landing  # design-tools.json; figma.com links only

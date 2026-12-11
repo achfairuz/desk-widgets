@@ -73,6 +73,42 @@ extension SelfTest {
             }
         }
 
+        // Terapkan: pencocokan repo (sama dengan core.py idea_repo_match) + teks ke PM
+        let rc = cfg(["version": 2, "org": "o", "repos": [
+            ["name": "tickethub-app", "label": "app"],
+            ["name": "tickethub-stack", "label": "stack", "keywords": ["api", "endpoint"]],
+            ["name": "tickethub-bot", "label": "bot", "keywords": "telegram, wa"]]])
+        func idea(_ title: String, note: String = "", repo: String = "") -> IdeaItem {
+            IdeaItem(id: "7", title: title, note: note, target: "2027-01", priority: "Tinggi", status: "ide", taskId: "", taskProfile: "", repo: repo)
+        }
+        func m(_ i: IdeaItem) -> String {
+            let r = Ideas.matchRepo(i, rc)
+            return "\(r.repo?.label ?? "-")|\(r.via)|\(r.choices.map(\.label).joined(separator: ","))"
+        }
+        expect(rc.repos.map(\.keywords) == [[], ["api", "endpoint"], ["telegram", "wa"]], "config: repos[].keywords (daftar / teks koma)")
+        expect(m(idea("perbaiki api di app", repo: "bot")) == "bot|field|bot", "repo: field ide menang")
+        expect(m(idea("x di stack", repo: "hilang")).hasPrefix("stack|teks"), "repo: field tak dikenal diabaikan")
+        let named = ["Cache hotel di stack", "tickethub-app: foto", "lanjutkan app#12", "o/tickethub-bot ganti nama", "STACK: rate limit"]
+        expect(named.allSatisfy { m(idea($0)).contains("|teks|") }, "repo: disebut di judul (label / nama / owner/nama / app#12)")
+        expect(m(idea("Ide baru", note: "kerjakan di stack")).hasPrefix("stack|teks"), "repo: disebut di catatan")
+        expect(m(idea("apps stacking my-app")) == "-||app,stack,bot", "repo: bagian kata lain bukan sebutan")
+        expect(m(idea("endpoint baru untuk harga")) == "stack|kata kunci|stack" && m(idea("notifikasi telegram")) == "bot|kata kunci|bot",
+               "repo: kata kunci repos[].keywords")
+        expect(m(idea("endpoint harga di app")).hasPrefix("app|teks"), "repo: sebutan menang atas kata kunci")
+        expect(m(idea("samakan app dan stack")) == "-||app,stack" && m(idea("api untuk telegram")) == "-||stack,bot"
+               && m(idea("Ide tanpa petunjuk")) == "-||app,stack,bot", "repo: ambigu / tidak ada -> tidak menebak, pilihan")
+        let txt = Ideas.applyText(IdeaItem(id: "7", title: "Cache hotel", note: "pakai redis", target: "2027-01", priority: "Tinggi",
+                                           status: "ide", taskId: "", taskProfile: ""))
+        expect(txt == "[Widget Ide #7] Terapkan ide: Cache hotel\npakai redis\nTarget: Jan 2027 · Prioritas: Tinggi\n"
+               + "Buat tugasnya (deskctl audit add) lalu kerjakan sesuai alur biasa.", "teks Terapkan sama dengan deskctl ide apply")
+        let pmPanes = PMRouter.pmPanes([["pane_id": "wY:p1", "tab_id": "wY:t1", "workspace_id": "wY", "agent": "claude", "label": "stack/pm"],
+                                        ["pane_id": "wY:p2", "tab_id": "wY:t2", "workspace_id": "wY", "agent": "claude", "label": "stack/prog-1"]],
+                                       tabs: ["wY:t1": "pm", "wY:t2": "prog-1"], workspaces: ["wY": "stack"], rules: PMRules())
+        let stackRef = rc.repo("stack")!
+        let cands = RepoPM.candidates(stackRef, rc, sessions: [], herdrPMs: pmPanes, rules: PMRules())
+        expect(cands.map(\.pane) == ["wY:p1"] && RepoPM.candidates(rc.repo("bot")!, rc, sessions: [], herdrPMs: pmPanes, rules: PMRules()).isEmpty,
+               "PM repo: stack/pm (bukan prog-1); bot tanpa PM -> kosong (tidak dikirim)")
+
         // File di folder sementara
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("deskwidgets-ideas-\(UUID().uuidString)", isDirectory: true)
         try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
@@ -91,6 +127,9 @@ extension SelfTest {
         expect(!Ideas.set(url: url, id: "2", ["status": "review"]) && !Ideas.set(url: url, id: "2", ["title": " "])
                && !Ideas.set(url: url, id: "77", ["status": "selesai"]), "nilai / id tak dikenal ditolak")
         expect(Ideas.set(url: url, id: "1", ["note": ""]) && raw()[0]["note"] == nil, "catatan kosong = dihapus")
+        expect(Ideas.set(url: url, id: "2", ["repo": "stack", "appliedAt": "2026-12-11T10:00:00+07:00", "appliedTo": "stack/pm"])
+               && Ideas.parse(DataFile.read(url) ?? [:])[1].repo == "stack" && Ideas.parse(DataFile.read(url) ?? [:])[1].appliedTo == "stack/pm"
+               && Ideas.set(url: url, id: "2", ["repo": ""]) && raw()[1]["repo"] == nil, "repo / appliedAt / appliedTo disimpan; repo kosong = dihapus")
 
         // Jadikan tugas
         let fresh = tmp.appendingPathComponent("baru", isDirectory: true)       // pengguna baru: audit.json belum ada

@@ -671,7 +671,23 @@ def _kpi(o, args):
 
 IDE_USAGE = ("pakai: deskctl ide [list] [--json] | add \"<judul>\" [target] [prioritas] [catatan] |"
              " set <id|judul> <judul|catatan|target|prio|status> <nilai> | status <id|judul> <status> |"
-             " task <id|judul> [estimasi] [--profile p] | rm <id|judul>")
+             " task <id|judul> [estimasi] [--profile p] | apply <id|judul> [--repo <label>] | rm <id|judul>"
+             " (set … repo <label|->)")
+
+
+def _ide_apply_args(a):
+    """apply <id> [--repo <label>] (--repo may come first; --repo=<label> too) -> (id, repo) or None."""
+    a, repo = list(a), None
+    for i, x in enumerate(a):
+        if x.startswith("--repo="):
+            repo = x.split("=", 1)[1]
+            del a[i]
+            break
+        if x == "--repo" and i + 1 < len(a):
+            repo = a[i + 1]
+            del a[i:i + 2]
+            break
+    return (a[0], repo) if len(a) == 1 and a[0] and not a[0].startswith("--") else None
 
 
 def _ide(o, args):
@@ -703,6 +719,9 @@ def _ide(o, args):
         o.result(core.idea_to_task(a[0], a[1] if len(a) > 1 else "30", prof))
     elif sub in ("rm", "remove", "hapus") and len(a) == 1:
         o.result(core.idea_remove(a[0]))
+    elif sub in ("apply", "terapkan") and _ide_apply_args(a):
+        key, repo = _ide_apply_args(a)
+        o.result(core.idea_apply(key, repo))
     else:
         usage_exit(o, IDE_USAGE)
 

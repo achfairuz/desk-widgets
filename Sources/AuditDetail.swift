@@ -32,6 +32,10 @@ final class AuditDetailPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
     override func cancelOperation(_ sender: Any?) { onClose?() }
+    /// ⌘X/⌘C/⌘V/⌘A/⌘Z di kotak balasan (app tanpa menu Edit, lihat EditKeys.swift).
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        super.performKeyEquivalent(with: event) || EditKeys.perform(event, in: self)
+    }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { onClose?() } else { super.keyDown(with: event) }
     }

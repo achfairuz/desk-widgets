@@ -16,7 +16,8 @@ import Foundation
 //              per profil (lengkap, tidak tumpang-tindih), kunci posisi, parser data widget baru, dan tugas mode
 //              manual (tambah / ubah status / hapus) di folder sementara
 // - ideas    : widget Rencana Ide (target, urutan kelompok, parser, config default nyala, layout, tambah / ubah /
-//              hapus / jadikan tugas) di folder sementara; lihat IdeasSelfTest.swift
+//              hapus / jadikan tugas, pencocokan repo "Terapkan") di folder sementara; lihat IdeasSelfTest.swift
+// - editkeys : ⌘X ⌘C ⌘V ⌘A ⌘Z di kotak teks jendela widget / panel (app tanpa menu Edit); lihat EditKeysSelfTest.swift
 // - conflicts: PR yang dipantau dari audit.json (owner/repo) + uji aturan konflik (classify/merge) tanpa gh dan
 //              tanpa menulis state; `conflicts check`: cek sungguhan lewat gh (menulis pr-conflicts.json di folder data)
 // - drag     : drag widget (snap, hit-test pegangan di ketiga tema, event mouse buatan, kunci posisi); lihat
@@ -71,6 +72,8 @@ enum SelfTest {
             return profiles()
         case "ideas":
             return ideas()
+        case "editkeys":
+            return editKeys()
         case "routing":
             return routing()
         case "route":
