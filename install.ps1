@@ -271,7 +271,9 @@ if (-not (Test-Path $Config)) {
   if (-not $PmCwd) { $PmCwd = Ask "    Folder where your PM Claude Code session runs (popup filter; empty = use DESKWIDGETS_ROLE=pm)" "" }
   if ($PmCwd) {
     # Build the JSON list in Python: quoted arguments do not survive Windows PowerShell 5.1.
-    $full = [System.IO.Path]::GetFullPath($PmCwd)
+    # Resolve ~ and relative paths against the PowerShell location ([IO.Path]::GetFullPath uses the process
+    # directory and does not know ~); the folder does not have to exist yet.
+    $full = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($PmCwd)
     $setCwd = "import json, subprocess, sys`nsys.exit(subprocess.call([sys.executable, sys.argv[1], 'config', 'set', 'pm.cwd', json.dumps([sys.argv[2]])], stdout=subprocess.DEVNULL))"
     [void](Invoke-PythonScript $Py $setCwd @((Join-Path $BinDir "deskctl"), $full))
   }

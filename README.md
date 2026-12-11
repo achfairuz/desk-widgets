@@ -224,6 +224,9 @@ Get the files from the **[latest release](https://github.com/achfairuz/desk-widg
 The desktop app needs **Python 3.9 or newer** on every OS: it runs the bundled `deskctl serve` in the background.
 The builds are not code-signed yet, so Windows and macOS show a warning the first time (see below).
 
+This README describes the `main` branch. Features listed under **Unreleased** in [CHANGELOG.md](CHANGELOG.md) are
+not in the latest release yet; build from source (below) if you need them.
+
 ## Installation
 
 ### Windows
@@ -296,13 +299,16 @@ About five minutes from download to the first prompt.
 1. **Install** the app for your OS (above) and start it once.
 2. **Install the CLI, skill and hooks** from a clone of this repository:
    ```bash
-   ./install.sh --hooks                                   # macOS / Linux
+   git clone https://github.com/achfairuz/desk-widgets.git && cd desk-widgets
+   ./install.sh --cli-only --hooks                        # macOS with the app from the zip/dmg, and Linux
    ```
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1 -Hooks    # Windows
    ```
    The installer puts `deskctl` on your PATH, copies the Claude Code skill to `~/.claude/skills/deskwidgets`,
    creates `config.json`, and merges the PM hooks into `~/.claude/settings.json` (a backup is made first).
+   On macOS, plain `./install.sh --hooks` (without `--cli-only`) also builds the native app from source and
+   installs it to `/Applications`; it asks before replacing an app that is already there.
 3. **Tell DeskWidgets where your PM session runs**, for example a tmux pane:
    ```bash
    tmux new -s pm                                         # start the PM session here: claude

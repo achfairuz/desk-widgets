@@ -947,12 +947,15 @@ def item_owner(iid, profile=None):
     return task_owner(next((i for i in audit_read(profile)["items"] if str(i.get("id")) == iid), None))
 
 
-def _audit_load():
+def _audit_load(missing_ok=False):
+    """The current task list; `missing_ok`: a missing audit.json is an empty list (audit add creates the file)."""
     p = audit_path()
     if not os.path.exists(p):
         if tasks_file(TASKS_PROFILE) != "audit.json":
             return {"title": "Tugas", "items": []}      # a profile's own list starts empty
-        raise DeskError("audit.json belum ada (pakai: deskctl audit init <file.json>)", 2)
+        if missing_ok:
+            return {"title": "Audit UI", "items": []}
+        raise DeskError("audit.json belum ada (tambah tugas pertama: deskctl audit add …, atau deskctl audit init <file.json>)", 2)
     try:
         d = load(p)
     except ValueError:
@@ -1044,7 +1047,7 @@ def audit_init(src):
 
 def audit_list():
     res = Result()
-    d = _audit_load()
+    d = _audit_load(missing_ok=True)
     res.say(d.get("title", "Audit UI"))
     for i in d.get("items", []):
         st = i.get("status", "belum")
@@ -1075,7 +1078,7 @@ def audit_add(area, task, prio, est, note=""):
         raise DeskError("prioritas harus Tinggi, Sedang, atau Rendah (bukan %r)" % str(prio))
     minutes = parse_estimate(est)
     with locked():
-        d = _audit_load()
+        d = _audit_load(missing_ok=True)
         items = d.setdefault("items", [])
         nums = [int(str(i.get("id"))) for i in items if str(i.get("id", "")).isdigit()]
         iid = str(max(nums) + 1 if nums else len(items) + 1)

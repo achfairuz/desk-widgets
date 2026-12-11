@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Fixed: first steps on a fresh install
+
+- `deskctl audit add` creates `audit.json` when there is none (before: "audit.json belum ada", so a new user's
+  first task failed); `deskctl audit list` shows an empty board instead of an error.
+- `install.sh` on macOS no longer replaces an installed `DeskWidgets.app` silently: it asks first, keeps it when
+  there is no terminal on stdin, and says so with `--yes`. Without a terminal it never opens the app unless `--yes`
+  is given. A clear message when `python3` is only the stub of the missing Command Line Tools.
+- README Quick start: `./install.sh --cli-only --hooks` when the app comes from the zip/dmg.
+- `deskctl config set-backend tmux` warns when tmux is not installed; `deskctl note --help` prints the usage
+  instead of saving "--help" as a note; `install.ps1 -PmCwd ~/work/pm` resolves `~`.
+
 ### Mobile: what each PM session is working on
 
 - `GET /api/mobile/pm/sessions` items gain `title` (the session's job, from the herdr terminal title without the
