@@ -38,9 +38,11 @@ enum ManualTasks {
         it["history"] = h
     }
 
-    /// Tambah tugas (file tugas dibuat kalau belum ada). Mengembalikan id baru.
+    /// Tambah tugas (file tugas dibuat kalau belum ada). Mengembalikan id baru. `extra`: field tambahan (mis.
+    /// estimateMin / note dari Rencana Ide); teks kosong dilewati.
     @discardableResult
-    static func add(url: URL, task: String, priority: String = "Sedang", area: String = "", createdAt: Date = Date()) -> String? {
+    static func add(url: URL, task: String, priority: String = "Sedang", area: String = "", createdAt: Date = Date(),
+                    extra: [String: Any] = [:]) -> String? {
         let t = task.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty else { return nil }
         var newID: String?
@@ -48,9 +50,11 @@ enum ManualTasks {
         DataFile.update(url, empty: ["title": "Tugas", "items": [[String: Any]]()]) { obj in
             var items = obj["items"] as? [[String: Any]] ?? []
             let id = DataFile.nextID(items)
-            items.append(["id": id, "area": area.trimmingCharacters(in: .whitespacesAndNewlines), "task": t, "scale": "",
-                          "priority": AuditPrio.levels.contains(priority) ? priority : "Sedang", "status": "belum",
-                          "createdAt": iso(createdAt)])
+            var it: [String: Any] = ["id": id, "area": area.trimmingCharacters(in: .whitespacesAndNewlines), "task": t, "scale": "",
+                                     "priority": AuditPrio.levels.contains(priority) ? priority : "Sedang", "status": "belum",
+                                     "createdAt": iso(createdAt)]
+            for (k, v) in extra where !((v as? String)?.isEmpty ?? false) && it[k] == nil { it[k] = v }
+            items.append(it)
             obj["items"] = items
             obj["updatedAt"] = now
             newID = id

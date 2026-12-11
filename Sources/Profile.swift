@@ -45,12 +45,13 @@ enum ProfileKind: String, CaseIterable, Sendable {
     }
 
     /// Widget yang bisa diaktifkan di profil ini (urutan = urutan menu). Tiap profil punya set sendiri: marketing
-    /// tanpa Moodboard, desain tanpa Target/KPI, dan masing-masing widget alatnya (`tool`) di akhir.
+    /// tanpa Moodboard, desain tanpa Target/KPI, dan masing-masing widget alatnya (`tool`) di akhir. Rencana Ide ada
+    /// di semua profil (default nyala lewat `widgets.disabled`, lihat WidgetID.defaultOn).
     var available: [String] {
         switch self {
-        case .developer: return WidgetID.all + [tool]
-        case .marketing: return WidgetID.common + ["links", "kpi", "palette", tool]
-        case .design: return WidgetID.common + ["palette", "moodboard", "links", tool]
+        case .developer: return WidgetID.all + ["ideas", tool]
+        case .marketing: return WidgetID.common + ["links", "kpi", "palette", "ideas", tool]
+        case .design: return WidgetID.common + ["palette", "moodboard", "links", "ideas", tool]
         }
     }
 
@@ -153,11 +154,12 @@ struct ProfiledRoot<Content: View>: View {
 // MARK: - Layout default per profil
 
 extension Layouts {
-    // Marketing (Pastel & Anime): Kalender + Jadwal | Timer + Catatan | Tugas + Target | Kanal Marketing + Tautan
-    // (+ Palet opsional).
+    // Marketing (Pastel & Anime): Kalender + Jadwal + Rencana Ide | Timer + Catatan | Tugas + Target | Kanal Marketing
+    // + Tautan (+ Palet opsional).
     static let marketingClassic: [WidgetSpec] = [
         WidgetSpec(id: "calendar", cardSize: NSSize(width: 300, height: 320), defaultTopLeft: NSPoint(x: 24, y: 18)),
-        WidgetSpec(id: "timeline", cardSize: NSSize(width: 300, height: 500), defaultTopLeft: NSPoint(x: 24, y: 354)),
+        WidgetSpec(id: "timeline", cardSize: NSSize(width: 300, height: 256), defaultTopLeft: NSPoint(x: 24, y: 354)),
+        WidgetSpec(id: "ideas", cardSize: NSSize(width: 300, height: 230), defaultTopLeft: NSPoint(x: 24, y: 624)),
         WidgetSpec(id: "timer", cardSize: NSSize(width: 280, height: 320), defaultTopLeft: NSPoint(x: 340, y: 18)),
         WidgetSpec(id: "notes", cardSize: NSSize(width: 280, height: 500), defaultTopLeft: NSPoint(x: 340, y: 354)),
         WidgetSpec(id: "audit", cardSize: NSSize(width: 460, height: 500), defaultTopLeft: NSPoint(x: 636, y: 18)),
@@ -171,7 +173,8 @@ extension Layouts {
         WidgetSpec(id: "timer", cardSize: NSSize(width: 250, height: 300), defaultTopLeft: NSPoint(x: 24, y: 18)),
         WidgetSpec(id: "calendar", cardSize: NSSize(width: 330, height: 300), defaultTopLeft: NSPoint(x: 288, y: 18)),
         WidgetSpec(id: "timeline", cardSize: NSSize(width: 594, height: 220), defaultTopLeft: NSPoint(x: 24, y: 332)),
-        WidgetSpec(id: "notes", cardSize: NSSize(width: 594, height: 250), defaultTopLeft: NSPoint(x: 24, y: 566)),
+        WidgetSpec(id: "notes", cardSize: NSSize(width: 290, height: 250), defaultTopLeft: NSPoint(x: 24, y: 566)),
+        WidgetSpec(id: "ideas", cardSize: NSSize(width: 290, height: 250), defaultTopLeft: NSPoint(x: 328, y: 566)),
         WidgetSpec(id: "audit", cardSize: NSSize(width: 500, height: 480), defaultTopLeft: NSPoint(x: 632, y: 18)),
         WidgetSpec(id: "kpi", cardSize: NSSize(width: 500, height: 304), defaultTopLeft: NSPoint(x: 632, y: 512)),
         WidgetSpec(id: "channels", cardSize: NSSize(width: 300, height: 420), defaultTopLeft: NSPoint(x: 1146, y: 18)),
@@ -179,10 +182,12 @@ extension Layouts {
         WidgetSpec(id: "palette", cardSize: NSSize(width: 300, height: 150), defaultTopLeft: NSPoint(x: 1146, y: 666)),
     ]
 
-    // Desain (Pastel & Anime): Timer + Catatan | Tugas + Palet | Alat Desain + Moodboard | Tautan + Kalender + Jadwal.
+    // Desain (Pastel & Anime): Timer + Catatan + Rencana Ide | Tugas + Palet | Alat Desain + Moodboard | Tautan +
+    // Kalender + Jadwal.
     static let designClassic: [WidgetSpec] = [
         WidgetSpec(id: "timer", cardSize: NSSize(width: 280, height: 320), defaultTopLeft: NSPoint(x: 24, y: 18)),
-        WidgetSpec(id: "notes", cardSize: NSSize(width: 280, height: 500), defaultTopLeft: NSPoint(x: 24, y: 354)),
+        WidgetSpec(id: "notes", cardSize: NSSize(width: 280, height: 256), defaultTopLeft: NSPoint(x: 24, y: 354)),
+        WidgetSpec(id: "ideas", cardSize: NSSize(width: 280, height: 230), defaultTopLeft: NSPoint(x: 24, y: 624)),
         WidgetSpec(id: "audit", cardSize: NSSize(width: 440, height: 460), defaultTopLeft: NSPoint(x: 320, y: 18)),
         WidgetSpec(id: "palette", cardSize: NSSize(width: 440, height: 360), defaultTopLeft: NSPoint(x: 320, y: 494)),
         WidgetSpec(id: "designtools", cardSize: NSSize(width: 340, height: 440), defaultTopLeft: NSPoint(x: 776, y: 18)),
@@ -195,7 +200,8 @@ extension Layouts {
     static let designComic: [WidgetSpec] = [
         WidgetSpec(id: "timer", cardSize: NSSize(width: 250, height: 300), defaultTopLeft: NSPoint(x: 24, y: 18)),
         WidgetSpec(id: "notes", cardSize: NSSize(width: 330, height: 300), defaultTopLeft: NSPoint(x: 288, y: 18)),
-        WidgetSpec(id: "palette", cardSize: NSSize(width: 594, height: 250), defaultTopLeft: NSPoint(x: 24, y: 332)),
+        WidgetSpec(id: "palette", cardSize: NSSize(width: 290, height: 250), defaultTopLeft: NSPoint(x: 24, y: 332)),
+        WidgetSpec(id: "ideas", cardSize: NSSize(width: 290, height: 250), defaultTopLeft: NSPoint(x: 328, y: 332)),
         WidgetSpec(id: "designtools", cardSize: NSSize(width: 594, height: 220), defaultTopLeft: NSPoint(x: 24, y: 596)),
         WidgetSpec(id: "audit", cardSize: NSSize(width: 500, height: 440), defaultTopLeft: NSPoint(x: 632, y: 18)),
         WidgetSpec(id: "moodboard", cardSize: NSSize(width: 500, height: 344), defaultTopLeft: NSPoint(x: 632, y: 472)),
@@ -207,10 +213,15 @@ extension Layouts {
     // Alat Dev di profil developer: kolom kanan di bawah Emulator (tabel developer lain tidak berubah).
     static let devToolsClassic = WidgetSpec(id: "devtools", cardSize: NSSize(width: 256, height: 250), defaultTopLeft: NSPoint(x: 1196, y: 652))
     static let devToolsComic = WidgetSpec(id: "devtools", cardSize: NSSize(width: 204, height: 360), defaultTopLeft: NSPoint(x: 1256, y: 537))
+    // Rencana Ide di profil developer: layar developer sudah penuh, jadi kartu ini memakai bagian bawah kolom
+    // Jadwal (Pastel/Anime) / Catatan (Komik) dan muncul di atasnya; tabel developer lain tidak berubah. Geser /
+    // ubah ukuran seperti widget lain (tersimpan per profil + tema).
+    static let ideasDevClassic = WidgetSpec(id: "ideas", cardSize: NSSize(width: 300, height: 240), defaultTopLeft: NSPoint(x: 24, y: 614))
+    static let ideasDevComic = WidgetSpec(id: "ideas", cardSize: NSSize(width: 290, height: 250), defaultTopLeft: NSPoint(x: 328, y: 646))
 
     static func table(_ kind: ThemeKind, _ profile: ProfileKind) -> [WidgetSpec] {
         switch profile {
-        case .developer: return kind == .comic ? comic + [devToolsComic] : classic + [devToolsClassic]
+        case .developer: return kind == .comic ? comic + [devToolsComic, ideasDevComic] : classic + [devToolsClassic, ideasDevClassic]
         case .marketing: return kind == .comic ? marketingComic : marketingClassic
         case .design: return kind == .comic ? designComic : designClassic
         }

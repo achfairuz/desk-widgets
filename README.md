@@ -70,6 +70,7 @@ lives in a terminal you are not always looking at. DeskWidgets puts it on your d
 | **Targets / KPI** (`kpi`) | A few numbers, target vs. achieved, with progress bars; edited in the widget or with `deskctl kpi` (native macOS app, Marketing profile). |
 | **Colour palettes** (`palette`) | *Palet Warna*: several palettes; click a swatch to copy its hex, add colours from a hex or the system colour picker, or with `deskctl palette` (native macOS app, Design profile). |
 | **Moodboard** (`moodboard`) | Grid of the images in a folder you choose; click to open one (native macOS app, Design profile). |
+| **Idea plan** (`ideas`) | *Rencana Ide*: ideas for later (not tasks in progress), grouped by rough target (this month, next month, this quarter, a month, later), with priority and status *ide → direncanakan → dikerjakan → selesai / dibuang*. Type + ↩ to add, click the status chip to move it on, bin clicked twice to delete, **Jadikan tugas** turns an idea into a task of the active profile. Also `deskctl ide`. On by default in every profile (native macOS app; off via `widgets.disabled`). |
 | **Dynamic Island** (`island`) | Black pill at the top centre of the screen, merged with the notch when there is one: running task, timer and live alerts, morphing when something happens. On by default in every profile (native macOS app). [More](#dynamic-island-native-macos-app) |
 
 ### Profiles (native macOS app)
@@ -80,9 +81,9 @@ the app follows within a few seconds, no restart.
 
 | Profile | Widgets by default | Connected to the PM/AI session |
 |---|---|---|
-| `developer` (default) | Tasks, Calendar, Schedule, Timer, Notes, Prompt, PM dialog, herdr | Yes: exactly as before |
-| `marketing` | Tasks (manual), Calendar, Schedule, Notes, Timer, Quick links, Targets/KPI | No |
-| `design` | Tasks (manual), Notes, Timer, Colour palettes, Moodboard | No |
+| `developer` (default) | Tasks, Calendar, Schedule, Timer, Notes, Prompt, PM dialog, herdr, Idea plan | Yes: exactly as before |
+| `marketing` | Tasks (manual), Calendar, Schedule, Notes, Timer, Quick links, Targets/KPI, Idea plan | No |
+| `design` | Tasks (manual), Notes, Timer, Colour palettes, Moodboard, Idea plan | No |
 
 - Outside `developer` there is no Prompt, herdr, emulator, PM/agent popup or PR conflict check, and their watchers
   stop (nothing polls herdr, `gh` or `pm-messages.json`).
@@ -94,7 +95,7 @@ the app follows within a few seconds, no restart.
   `deskctl config enable-widget`/`disable-widget` while that profile is active) and its own saved positions per
   theme. `developer` keeps using `widgets.enabled`, so an existing config behaves exactly as before.
 - Data of the new widgets are plain JSON files in the data folder, written atomically and reloaded when they change:
-  `links.json`, `kpi.json`, `palette.json`; the moodboard folder is `moodboard.dir` in `config.json`.
+  `links.json`, `kpi.json`, `palette.json`, `ideas.json`; the moodboard folder is `moodboard.dir` in `config.json`.
 - The web UI and the desktop app do not have profiles yet; they ignore these keys.
 
 ```bash
@@ -103,6 +104,9 @@ deskctl links add "Meta Ads" business.facebook.com # also: mailto:…, /Applicat
 deskctl kpi add "Leads" 1000 640 leads             # label, target, achieved, unit
 deskctl kpi set Leads +25                          # or an absolute number; `kpi target Leads 1200`
 deskctl palette new "Brand" "#FF8FB8" 5B4A6B       # then: palette add Brand "#FFE38A"
+deskctl ide add "Dark mode" bulan-depan Tinggi     # ideas.json; target bulan-ini | bulan-depan | kuartal-ini | nanti | 2027-01
+deskctl ide status 1 direncanakan                  # ide | direncanakan | dikerjakan | selesai | dibuang
+deskctl ide task 1                                 # idea -> task in the active profile's task list (area "Ide")
 deskctl config set moodboard.dir ~/Pictures/moodboard
 deskctl tools                                      # profile tool widget (devtools / channels / designtools), Figma, content plan
 deskctl tools figma add figma.com/design/abc/Landing  # design-tools.json; figma.com links only
@@ -433,7 +437,7 @@ deskctl config set pm.cwd '["~/work/pm"]'
 | `widgets.enabled` | all except `emulator` | Active widgets; the desktop app opens one window for each |
 | `profile.name` | `developer` | `developer`, `marketing` or `design`: widget set and layout of the native macOS app ([Profiles](#profiles-native-macos-app)) |
 | `widgets.byProfile.<name>` | per profile | Active widgets of the `marketing` / `design` profile (`audit calendar schedule timer notes links kpi palette moodboard`) |
-| `widgets.disabled` | `[]` | Widgets that are on by default and switched off: only `island` ([Dynamic Island](#dynamic-island-native-macos-app), native macOS app, every profile). `widgets.enabled` does not turn it off |
+| `widgets.disabled` | `[]` | Widgets that are on by default and switched off: `island` ([Dynamic Island](#dynamic-island-native-macos-app)), `ideas` (Rencana Ide) and the profile tool widgets (native macOS app, every profile). `widgets.enabled` does not turn them off |
 | `moodboard.dir` | none | Folder with the images of the Moodboard widget |
 | `prompt.prefix` | `[Widget Audit #{item}]` | `{item}` = task id; without a task the ` #{item}` part is dropped |
 | `prompt.templates` | a few defaults | Quick-action chips `{label, text}` |

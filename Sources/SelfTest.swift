@@ -15,6 +15,8 @@ import Foundation
 // - profiles : aturan profil (widget bawaan, widgets.byProfile, widget developer tidak ikut ke profil lain), layout
 //              per profil (lengkap, tidak tumpang-tindih), kunci posisi, parser data widget baru, dan tugas mode
 //              manual (tambah / ubah status / hapus) di folder sementara
+// - ideas    : widget Rencana Ide (target, urutan kelompok, parser, config default nyala, layout, tambah / ubah /
+//              hapus / jadikan tugas) di folder sementara; lihat IdeasSelfTest.swift
 // - conflicts: PR yang dipantau dari audit.json (owner/repo) + uji aturan konflik (classify/merge) tanpa gh dan
 //              tanpa menulis state; `conflicts check`: cek sungguhan lewat gh (menulis pr-conflicts.json di folder data)
 // - drag     : drag widget (snap, hit-test pegangan di ketiga tema, event mouse buatan, kunci posisi); lihat
@@ -67,6 +69,8 @@ enum SelfTest {
             print("message   : \(PromptStore.message(item: "7", text: "halo\nbaris 2", images: ["/tmp/a b.png"]).debugDescription)")
         case "profiles":
             return profiles()
+        case "ideas":
+            return ideas()
         case "routing":
             return routing()
         case "route":
@@ -544,7 +548,10 @@ enum SelfTest {
         let d = UserDefaults(suiteName: "deskwidgets.selftest.\(ProcessInfo.processInfo.processIdentifier)")!
         func cfg(_ o: [String: Any]) -> ConfigValue { AppConfig.parse(o, defaults: d) }
         // Widget alat profil (default nyala) diuji di `--selftest tools`; di sini hanya daftar widget biasa.
-        func on(_ c: ConfigValue) -> [String] { c.profile.available.filter { c.isEnabled($0) && !WidgetID.profileTools.contains($0) } }
+        // Rencana Ide (default nyala, widgets.disabled) diuji di `--selftest ideas`.
+        func on(_ c: ConfigValue) -> [String] {
+            c.profile.available.filter { c.isEnabled($0) && !WidgetID.profileTools.contains($0) && !WidgetID.defaultOn.contains($0) }
+        }
 
         // Profil dari config
         let devList = ["audit", "timer", "prompt", "emulator"]
