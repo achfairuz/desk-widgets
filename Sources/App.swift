@@ -54,6 +54,10 @@ final class WidgetWindow: NSWindow {
     }
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+    /// ⌘X/⌘C/⌘V/⌘A/⌘Z di kotak teks widget (app tanpa menu Edit, lihat EditKeys.swift).
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        super.performKeyEquivalent(with: event) || EditKeys.perform(event, in: self)
+    }
 }
 
 struct WidgetSpec {

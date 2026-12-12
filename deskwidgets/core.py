@@ -1683,7 +1683,9 @@ def palette_remove(key, color=None):
 # Rencana Ide (ideas.json, same file as Sources/IdeasWidget.swift): ideas for later, not tasks being worked on.
 # {"ideas": [{"id": "1", "title": "...", "note": "...", "target": "bulan ini|bulan depan|kuartal ini|nanti|2027-01",
 #             "priority": "Tinggi|Sedang|Rendah", "status": "ide|direncanakan|dikerjakan|selesai|dibuang",
-#             "createdAt": "<iso>", "updatedAt": "<iso>", "taskId": "12", "taskProfile": "developer"}]}
+#             "createdAt": "<iso>", "updatedAt": "<iso>", "taskId": "12", "taskProfile": "developer",
+#             "repo": "stack", "appliedAt": "<iso>", "appliedTo": "stack/pm"}]}
+# repo = repo label (repos[]) the idea belongs to; appliedAt / appliedTo = when / to which PM pane "Terapkan" sent it.
 
 IDEA_STATUSES = ["ide", "direncanakan", "dikerjakan", "selesai", "dibuang"]
 IDEA_TARGETS = ["bulan ini", "bulan depan", "kuartal ini", "nanti"]
@@ -1790,6 +1792,10 @@ def ideas_grouped(items, today=None):
 def idea_line(it):
     link = ("  -> tugas #%s%s" % (it["taskId"], "" if not it.get("taskProfile") or it.get("taskProfile") == "developer"
                                   else " (%s)" % it["taskProfile"])) if it.get("taskId") else ""
+    if it.get("appliedAt"):
+        link += "  -> dikirim ke PM %s" % (it.get("repo") or it.get("appliedTo") or "?")
+    elif it.get("repo"):
+        link += "  [%s]" % it["repo"]
     return "%-4s %-13s %-7s %s%s" % (it.get("id"), it.get("status", "ide"), it.get("priority", ""), it.get("title", ""), link)
 
 
@@ -1828,23 +1834,36 @@ def idea_add(title, target="", prio="", note=""):
 
 
 IDEA_FIELDS = {"judul": "title", "title": "title", "catatan": "note", "note": "note", "target": "target",
-               "prio": "priority", "prioritas": "priority", "priority": "priority", "status": "status"}
+               "prio": "priority", "prioritas": "priority", "priority": "priority", "status": "status", "repo": "repo"}
+
+
+def _norm_idea_repo(v, c=None):
+    """Repo label of `v` (label, name or owner/name from repos[]); "" / "-" clears the field."""
+    v = str(v or "").strip()
+    if v in ("", "-"):
+        return ""
+    c = c if c is not None else load_config()
+    r = find_repo(c, v)
+    if not r:
+        raise DeskError("repo %r tidak ada di config (pilihan: %s)" % (v, ", ".join(x["label"] for x in repos(c)) or "-"))
+    return r["label"]
 
 
 def idea_set(key, field, value):
     res = Result()
     f = IDEA_FIELDS.get(str(field).strip().lower())
     if not f:
-        raise DeskError("field ide harus judul, catatan, target, prio, atau status (bukan %r)" % str(field))
+        raise DeskError("field ide harus judul, catatan, target, prio, status, atau repo (bukan %r)" % str(field))
     v = str(value).strip()
     if f == "title" and not v:
         raise DeskError("judul ide tidak boleh kosong")
-    v = {"target": norm_idea_target, "priority": _norm_idea_prio, "status": norm_idea_status}.get(f, lambda x: x)(v)
+    v = {"target": norm_idea_target, "priority": _norm_idea_prio, "status": norm_idea_status,
+         "repo": _norm_idea_repo}.get(f, lambda x: x)(v)
     with locked():
         d, items = _list_load("ideas.json", "ideas")
         it = _pick(items, key, "title", "ide")
-        if f == "note" and not v:
-            it.pop("note", None)
+        if f in ("note", "repo") and not v:
+            it.pop(f, None)
         else:
             it[f] = v
         it["updatedAt"] = now_iso()
@@ -1892,6 +1911,108 @@ def idea_to_task(key, est="30", profile=None):
     res.extend(r)
     res.say("ide #%s: dikerjakan -> tugas #%s (%s)" % (it.get("id"), tid, tasks_file(prof)))
     res.data.update({"idea": it, "task": r.data["item"]})
+    return res
+
+
+# "Terapkan" (apply): send an idea to the PM session of its repo so the PM works on it. Same rules as
+# Sources/IdeasWidget.swift Ideas.matchRepo / Ideas.applyText.
+
+def _repo_terms(c, r):
+    raw = {}
+    for x in c.get("repos", []) if isinstance(c.get("repos"), list) else []:
+        if isinstance(x, dict) and str(x.get("name") or "").strip().split("/")[-1].lower() == r["name"].lower() and \
+                str(x.get("label") or str(x.get("name")).split("/")[-1]).strip().lower() == r["label"].lower():
+            raw = x
+            break
+    kw = raw.get("keywords")
+    kw = [k for k in (kw.split(",") if isinstance(kw, str) else kw if isinstance(kw, list) else [])
+          if isinstance(k, str) and k.strip()]
+    return [r["label"], r["name"], r["owner"] + "/" + r["name"]], [k.strip() for k in kw]
+
+
+def _mentions(text, terms):
+    t = str(text or "").lower()
+    return any(re.search(r"(?<![\w./-])" + re.escape(x.lower()) + r"(?![\w-])", t) for x in terms if x and x != "/")
+
+
+def idea_repo_match(it, c=None):
+    """Which repo an idea belongs to: {"repo": repos(c) entry or None, "via": "field|teks|kata kunci|", "choices": [...]}.
+    In order: (1) the idea's "repo" field; (2) a repo label / name / owner/name named in the title or note ("stack",
+    "tickethub-app", "app#12"); (3) repos[].keywords. Exactly one repo wins; several (or none) = no guess: "repo" is
+    None and "choices" lists the candidates (the repos that matched, else every repo)."""
+    c = c if c is not None else load_config()
+    rs = repos(c)
+    if it.get("repo"):
+        r = find_repo(c, str(it["repo"]).strip())
+        if r:
+            return {"repo": r, "via": "field", "choices": [r]}
+    text = "%s\n%s" % (it.get("title") or "", it.get("note") or "")
+    for via, idx in (("teks", 0), ("kata kunci", 1)):
+        hit = [r for r in rs if _mentions(text, _repo_terms(c, r)[idx])]
+        if len(hit) == 1:
+            return {"repo": hit[0], "via": via, "choices": hit}
+        if len(hit) > 1:
+            return {"repo": None, "via": "", "choices": hit}
+    return {"repo": None, "via": "", "choices": rs}
+
+
+def idea_apply_text(it):
+    """The prompt "Terapkan" sends to the repo's PM."""
+    t = it.get("target") or "nanti"
+    lines = ["[Widget Ide #%s] Terapkan ide: %s" % (it.get("id"), str(it.get("title") or "").strip())]
+    if str(it.get("note") or "").strip():
+        lines.append(str(it["note"]).strip())
+    lines.append("Target: %s · Prioritas: %s" % (idea_target_label(t) if re.fullmatch(r"\d{4}-\d{2}", t) else t,
+                                                 it.get("priority") or "Sedang"))
+    lines.append("Buat tugasnya (deskctl audit add) lalu kerjakan sesuai alur biasa.")
+    return "\n".join(lines)
+
+
+def idea_apply(key, repo=None, c=None, claude=None, lay=None):
+    """Send idea `key` to the PM session of its repo (idea_repo_match, or `repo`), then mark it dikerjakan with
+    repo / appliedAt / appliedTo. No live PM for that repo, or an unclear repo: DeskError, the idea is unchanged.
+    `claude(b, p)` / `lay` (herdr_layout(), False = do not ask herdr): for tests."""
+    from . import backends   # backends imports core
+    c = c if c is not None else load_config()
+    _, items = _list_load("ideas.json", "ideas")
+    it = _pick(items, key, "title", "ide")
+    if repo:
+        r = find_repo(c, str(repo).strip())
+        if not r:
+            raise DeskError("repo %r tidak ada di config (pilihan: %s)" % (repo, ", ".join(x["label"] for x in repos(c)) or "-"))
+    else:
+        m = idea_repo_match(it, c)
+        r = m["repo"]
+        if not r:
+            if not m["choices"]:
+                raise DeskError("belum ada repo di config (deskctl repo add …)")
+            raise DeskError("ide #%s: repo belum jelas — pilih salah satu dengan --repo <label>: %s" % (
+                it.get("id"), ", ".join(x["label"] for x in m["choices"])), 2)
+    e = eff(c)
+    if lay is None:
+        lay = (herdr_layout(c) or False) if e["backend"] == "herdr" or any(
+            s.get("backend") == "herdr" for s in sessions_read(c)) else False
+    x = repo_pm(c, r, claude or (lambda b, p: pane_claude(b, p, c)), lay=lay)
+    if not x:
+        raise DeskError("tidak ada sesi PM yang hidup untuk repo %s; ide #%s tidak diubah (jalankan PM %s dulu, "
+                        "atau atur repos[].pm / repos[].path)" % (r["label"], it.get("id"), r["label"]))
+    be = backends.for_route({"source": "repo", "backend": x["backend"], "target": x["pane"]}, c)
+    err = be.send(idea_apply_text(it))
+    where = "PM %s (%s)" % (r["label"], x["tab"] or x["pane"])
+    if err:
+        raise DeskError("gagal mengirim ide #%s ke %s: %s" % (it.get("id"), where, err))
+    with locked():
+        d, items = _list_load("ideas.json", "ideas")
+        cur = next((i for i in items if str(i.get("id")) == str(it.get("id"))), None)
+        if cur is not None:
+            now = now_iso()
+            cur.update({"status": "dikerjakan", "repo": r["label"], "appliedAt": now,
+                        "appliedTo": x["tab"] or x["pane"], "updatedAt": now})
+            write_atomic(path("ideas.json"), d)
+            it = cur
+    res = Result()
+    res.say("ide #%s dikirim ke %s%s" % (it.get("id"), where, " (dry-run)" if backends.dry_run() else ""))
+    res.data.update({"idea": it, "repo": r, "pm": x})
     return res
 
 

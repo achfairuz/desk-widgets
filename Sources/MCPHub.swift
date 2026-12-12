@@ -305,13 +305,7 @@ struct MCPAddView: View {
 /// App tanpa menu utama (accessory): ⌘X ⌘C ⌘V ⌘A ⌘Z ditangani di sini supaya token bisa ditempel.
 private final class MCPKeyWindow: NSWindow {
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if super.performKeyEquivalent(with: event) { return true }
-        guard event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command else { return false }
-        let actions: [String: Selector] = ["x": #selector(NSText.cut(_:)), "c": #selector(NSText.copy(_:)),
-                                           "v": #selector(NSText.paste(_:)), "a": #selector(NSText.selectAll(_:)),
-                                           "z": Selector(("undo:"))]
-        guard let sel = actions[event.charactersIgnoringModifiers ?? ""] else { return false }
-        return NSApp.sendAction(sel, to: nil, from: self)
+        super.performKeyEquivalent(with: event) || EditKeys.perform(event, in: self)
     }
 }
 

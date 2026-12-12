@@ -15,6 +15,22 @@
 - Default layouts: Marketing/Design (Pastel, Anime) shorten Jadwal / Catatan to make room; Comic splits Catatan /
   Palet. Developer layouts are unchanged; the idea card sits over the lower part of Jadwal (Pastel/Anime) or Catatan
   (Comic) until moved.
+- Redesign: one themed input line with a small menu (target · priority · repo) and a compact + button; each idea is
+  a tidy row (title up to 2 lines, small meta line: priority · repo · → tugas #N / → dikirim ke PM stack · note, small
+  status chip on the right); actions (Terapkan, Jadikan tugas, delete) appear on hover; done / dropped ideas collapse
+  into "Selesai (n)"; friendlier empty state. Right-click an idea: Salin (title + note), status, target, priority, repo.
+- **Terapkan**: sends the idea to the PM session of its repo so the PM starts on it ("[Widget Ide #N] Terapkan ide:
+  …"). Repo: the idea's `repo` field, else a repo label / name named in the title or note ("stack", "tickethub-app",
+  "app#12"), else `repos[].keywords`; when unclear it never guesses and asks (repo list with live PMs). Uses the
+  repo-PM routing (herdr "<ws>/pm", `repos[].pm`, PM session cwd in `repos[].path`), so tmux works too; no live PM =
+  a clear message and the idea is unchanged. A short confirm before sending. CLI: `deskctl ide apply <id> [--repo
+  <label>]`, `deskctl ide set <id> repo <label|->`.
+
+### Fixed: copy-paste in widget text fields
+
+- The app has no main menu, so ⌘X ⌘C ⌘V ⌘A ⌘Z ⇧⌘Z never reached text fields. Every widget window and panel (task
+  detail, PM popup, replies) now handles them (`EditKeys`); the Prompt editor keeps its own ⌘V (images) and ⌘↩.
+  `DeskWidgets --selftest editkeys`.
 
 ### Fixed: first steps on a fresh install
 

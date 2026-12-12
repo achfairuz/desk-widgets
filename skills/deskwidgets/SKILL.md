@@ -35,6 +35,10 @@ desktop immediately; the app reloads files on change.
 9. **Prompts from the widget** arrive prefixed with the configured prefix, default `[Widget Audit #<id>]`
    (or `[Widget Audit]` without a task). Treat them like any user message about that task. Lines
    `[gambar] /path/file.png` are attached screenshots — read the file.
+   A prompt starting with `[Widget Ide #<n>] Terapkan ide: <judul>` is the user asking you to work on idea #n now
+   (sent by the "Terapkan" button of the Rencana Ide widget, or `deskctl ide apply`): treat it like a new task
+   from the user — `deskctl audit add` it (the lines below the title are the note, target and priority) and work on
+   it the usual way. The idea is already marked dikerjakan; no need to change it.
 10. **Replies when the screen is not read.** If the widget's backend is `terminal` (Terminal.app/iTerm2) or
    `clipboard` (web UI on Linux/Windows), the widget cannot read your answer from the screen. After answering a widget prompt, also send the answer:
    `deskctl reply "<answer>" --item <id>`. It is harmless on other backends. If you offer choices, use a
@@ -73,8 +77,9 @@ deskctl reply "<text>" [--item <id>]
 deskctl config show
 deskctl ide add "<title>" [target] [prio] ["<note>"]  # idea for LATER (not a task): user says "nanti", "ke depannya"
 deskctl ide list | ide status <id> <ide|direncanakan|dikerjakan|selesai|dibuang>
-deskctl ide set <id> <judul|catatan|target|prio|status> <value>
+deskctl ide set <id> <judul|catatan|target|prio|status|repo> <value>   # repo: label from repos[], "-" clears
 deskctl ide task <id> [estimate]             # idea -> task in the active profile's list (created if missing); idea becomes dikerjakan
+deskctl ide apply <id> [--repo <label>]      # send the idea to the PM session of its repo (only when the user asks)
 deskctl ide rm <id>
 ```
 

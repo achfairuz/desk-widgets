@@ -38,6 +38,9 @@ struct RepoRef: Equatable, Sendable {
     var pm: String = ""
     var path: String = ""
     var workspace: String = ""
+    /// `repos[].keywords` (daftar atau teks dipisah koma, opsional): kata yang menandai ide milik repo ini
+    /// (IdeasWidget.swift Ideas.matchRepo, sama dengan core.py idea_repo_match).
+    var keywords: [String] = []
     var full: String { "\(owner)/\(name)" }
     var pmWorkspace: String { (workspace.isEmpty ? label : workspace).lowercased() }
 }
@@ -251,7 +254,10 @@ final class AppConfig: @unchecked Sendable {
                 owner = parts[0]; n = parts[1]
             }
             return RepoRef(owner: owner, name: n, label: str(r["label"]) ?? n, pm: str(r["pm"]) ?? "",
-                           path: str(r["path"]).map { PMRules.real($0) } ?? "", workspace: str(r["workspace"]) ?? "")
+                           path: str(r["path"]).map { PMRules.real($0) } ?? "", workspace: str(r["workspace"]) ?? "",
+                           keywords: ((r["keywords"] as? [Any])?.compactMap { $0 as? String }
+                                      ?? (r["keywords"] as? String)?.components(separatedBy: ",") ?? [])
+                               .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
         }
         // Migrasi lama: UserDefaults `audit.repoURL` (https://github.com/<org>/<repo>) bila config tanpa repo.
         if repos.isEmpty, legacy, let old = str(defaults.string(forKey: "audit.repoURL")),
